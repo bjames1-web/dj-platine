@@ -1,0 +1,1001 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- YouTube needs to know which app embeds the player (error 153 without it). -->
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<style>
+  html, body { margin: 0; padding: 0; background: #0E0F12; overflow: hidden; }
+  /* Two decks stacked, filling whatever space the app gives the players.
+     Nothing is drawn over the players: YouTube's terms forbid overlays. */
+  /* An 8 px gap between them; each stays over YouTube's 200x200 minimum. */
+  .deck { width: 100vw; height: calc(50vh - 4px); background: #000; border-radius: 14px; overflow: hidden; }
+  .deck + .deck { margin-top: 8px; }
+  .deck iframe { display: block; }
+  /* Wide (Fold unfolded, tablets): side by side, each still over 200x200. */
+  @media (min-aspect-ratio: 3/2) {
+    body { display: flex; gap: 12px; }
+    .deck { width: calc(50vw - 6px); height: 100vh; }
+    .deck + .deck { margin-top: 0; }
+  }
+</style>
+</head>
+<body>
+<div class="deck"><div id="pA"></div></div>
+<div class="deck"><div id="pB"></div></div>
+<script>
+// Deck engine. Kotlin hands over a checked queue, BPMs as they are found, and
+// play/stop/mix commands; everything time-critical runs here.
+
+const START_TIMEOUT_MS = 12000;  // incoming deck must start playing within this
+const MAX_SKIPS_IN_A_ROW = 10;   // give up rather than loop forever on bad tracks
+let mixStart = 135;              // mix at the first phrase from here (2:15; set in Settings) ...
+const PHRASE_SLACK = 8;          // ... up to this many seconds later
+
+const ERRORS = {
+  2: 'bad video id',
+  5: 'HTML5 player error',
+  100: 'video not found or private',
+  101: 'the owner disabled embedding',
+  150: 'the owner disabled embedding',
+  153: 'YouTube did not accept the app identity (error 153)'
+};
+
+// Transition styles. len is roughly how many seconds each takes, used to start
+// early enough on short tracks. The YouTube player only exposes volume, timing
+// and playback speed, so every style is built from those.
+// Mix styles. Overlaps keep both songs together for about 8 s, timed to the
+// outgoing song's beat (its grid is assumed to start at 0:00, so timing is
+// approximate); the short ones change songs in 1-3 s. The YouTube player only
+// gives volume, seeking and coarse speeds (0.25 steps), so every style is
+// built from those. len: roughly how many seconds a style takes, so short
+// songs start their mix early enough.
+const STYLES = {
+  // ---- Overlaps ----
+  blend: { label: 'Classic blend', len: 9, run: async function (c) {
+    await c.startIncoming(0); await c.onBeat(); await c.crossfade(c.barsMs(8));
+  } },
+  swap: { label: 'Swap', len: 9, run: async function (c) {
+    // The new song rises; the old one holds, then drops in the last stretch.
+    await c.startIncoming(0); await c.onBeat();
+    await c.animate(c.barsMs(8), function (p) {
+      c.vol(c.inc, 100 * Math.min(1, p / 0.85));
+      c.vol(c.out, p < 0.85 ? 100 : 100 * (1 - (p - 0.85) / 0.15));
+    });
+  } },
+  slamIn: { label: 'Slam in', len: 9, run: async function (c) {
+    // The new song lands at full on the beat; the old one fades out under it.
+    await c.startIncoming(0); await c.onBeat();
+    c.vol(c.inc, 100);
+    await c.ramp(c.out, 0, c.barsMs(8));
+  } },
+  vDip: { label: 'V-dip', len: 9, run: async function (c) {
+    // Both dip together mid-blend, then the new song rises alone.
+    await c.startIncoming(0); await c.onBeat();
+    await c.animate(c.barsMs(8), function (p) {
+      const level = 1 - 0.45 * Math.sin(Math.PI * p);
+      c.vol(c.out, 100 * level * Math.cos(p * Math.PI / 2));
+      c.vol(c.inc, 100 * level * Math.sin(p * Math.PI / 2));
+    });
+  } },
+  peekaboo: { label: 'Peek-a-boo', len: 9, run: async function (c) {
+    // Two short glimpses of the new song, then a blend.
+    await c.startIncoming(0); await c.onBeat();
+    const b = c.beatMs();
+    for (let i = 0; i < 2; i++) {
+      c.vol(c.inc, 70); await c.wait(2 * b);
+      c.vol(c.inc, 0); await c.wait(2 * b);
+    }
+    await c.crossfade(8 * b);
+  } },
+  callResponse: { label: 'Call and response', len: 9, run: async function (c) {
+    // The songs trade two-beat phrases, then the new one stays.
+    await c.startIncoming(0); await c.onBeat();
+    const b = c.beatMs();
+    for (let i = 0; i < 4; i++) {
+      const theirs = i % 2 === 0;
+      c.vol(c.inc, theirs ? 100 : 30); c.vol(c.out, theirs ? 30 : 100);
+      await c.wait(2 * b);
+    }
+    await c.fadeTo(0, 100, 8 * b);
+  } },
+  loopRoll: { label: 'Loop roll', len: 11, run: async function (c) {
+    // The old song repeats its last bar, then half and quarter bars as a
+    // build-up, while the new one rises; then it drops into the new song.
+    await c.startIncoming(0); await c.onBeat();
+    const b = c.beatMs();
+    const start = Math.max(0, c.now(c.out) - 4 * b / 1000);
+    const steps = [4, 4, 2, 2, 1, 1, 1, 1];
+    const rise = c.fadeTo(100, 70, 16 * b);
+    for (const n of steps) { c.seek(c.out, start); await c.wait(n * b); }
+    await rise;
+    c.vol(c.inc, 100); c.vol(c.out, 0);
+  } },
+  echoOut: { label: 'Echo out', len: 9, run: async function (c) {
+    // The old song's last beat repeats, quieter each time, like an echo,
+    // while the new one rises.
+    await c.startIncoming(0); await c.onBeat();
+    const b = c.beatMs();
+    await c.fadeTo(100, 40, 4 * b);
+    const start = Math.max(0, c.now(c.out) - b / 1000);
+    for (let k = 0; k < 8; k++) {
+      c.seek(c.out, start);
+      c.vol(c.out, 100 * Math.pow(0.72, k + 1));
+      c.vol(c.inc, 40 + 60 * (k + 1) / 8);
+      await c.wait(b);
+    }
+    c.vol(c.out, 0); c.vol(c.inc, 100);
+  } },
+  tapeStop: { label: 'Tape stop', len: 11, run: async function (c) {
+    // The old song slows down and fades while the new one comes in.
+    await c.startIncoming(0); await c.onBeat();
+    const b = c.beatMs();
+    await c.fadeTo(100, 50, 8 * b);
+    c.rate(c.out, 0.75);
+    await c.fadeTo(55, 75, 4 * b);
+    c.rate(c.out, 0.5);
+    await c.fadeTo(0, 100, 4 * b);
+  } },
+  gate: { label: 'Gate', len: 11, run: async function (c) {
+    // The new song pulses on and off with the beat, longer each time, until
+    // it takes over; the old one fades away under it.
+    await c.startIncoming(0); await c.onBeat();
+    const b = c.beatMs();
+    const n = 16;
+    for (let i = 0; i < n; i++) {
+      const duty = 0.25 + 0.75 * i / (n - 1);
+      c.vol(c.out, 100 * (1 - i / n));
+      c.vol(c.inc, 100);
+      await c.wait(b * duty);
+      if (duty < 1) { c.vol(c.inc, 0); await c.wait(b * (1 - duty)); }
+    }
+    c.vol(c.out, 0); c.vol(c.inc, 100);
+  } },
+  riser: { label: 'Speed-up riser', len: 9, run: async function (c) {
+    // Into a faster song: the old one speeds up for its last bars.
+    await c.startIncoming(0); await c.onBeat();
+    const b = c.beatMs();
+    c.rate(c.out, 1.25);
+    await c.fadeTo(100, 45, 8 * b);
+    await c.fadeTo(0, 100, 8 * b);
+  } },
+  // ---- Short ----
+  cut: { label: 'Cut', len: 0.5, run: async function (c) {
+    await c.startIncoming(0); await c.onBeat(); c.vol(c.inc, 100); c.vol(c.out, 0);
+  } },
+  dropIn: { label: 'Drop-in', len: 1.5, run: async function (c) {
+    await c.startIncoming(0);
+    await c.ramp(c.out, 15, 600);               // outgoing dips hard...
+    c.vol(c.inc, 100);                           // ...incoming lands at full
+    await c.ramp(c.out, 0, 700);
+  } },
+  teaser: { label: 'Teaser', len: 3, run: async function (c) {
+    await c.startIncoming(0);
+    for (let i = 0; i < 2; i++) {               // two short full-volume bursts...
+      c.vol(c.inc, 100); await c.wait(350);
+      c.vol(c.inc, 0);   await c.wait(650);
+    }
+    await c.onBeat();                            // ...then a cut
+    c.vol(c.inc, 100); c.vol(c.out, 0);
+  } },
+  radioFade: { label: 'Radio fade', len: 2, run: async function (c) {
+    await c.ramp(c.out, 0, 2000);                // outgoing fades all the way out
+    await c.startIncoming(100);                  // then the next song starts clean
+  } },
+  brake: { label: 'Brake', len: 1, run: async function (c) {
+    await c.startIncoming(0);                    // buffered and silent first
+    const steps = [[0.75, 70], [0.5, 40], [0.25, 15]];
+    for (const [r, v] of steps) { c.rate(c.out, r); c.vol(c.out, v); await c.wait(250); }
+    c.vol(c.out, 0);
+    c.vol(c.inc, 100);                           // the next song slams in
+  } }
+};
+
+// Which styles suit the tempo change. Close tempos: the smooth overlaps.
+// Within the jump limit: any overlap. A bigger jump, or a tempo that is
+// unknown or untrusted: the bold overlaps or a short change. The riser only
+// leads into a faster song.
+const SMOOTH = ['blend', 'swap', 'vDip', 'peekaboo', 'callResponse'];
+const OVERLAPS = SMOOTH.concat(['slamIn', 'loopRoll', 'echoOut', 'tapeStop', 'gate']);
+const BOLD = ['slamIn', 'loopRoll', 'echoOut', 'tapeStop', 'gate', 'cut', 'brake', 'dropIn', 'teaser', 'radioFade'];
+
+const players = { A: null, B: null };
+const decks = {
+  A: { track: null, state: -1, r1: 0, r2: 0 },
+  B: { track: null, state: -1, r1: 0, r2: 0 }
+};
+const bpmById = {};
+const genreById = {};
+const estimated = new Set();  // ids whose BPM is Gemini's estimate, not measured
+const unsure = new Set();     // ids whose sources disagree or whose BPM doesn't fit the genre
+const MAX_JUMP = 0.08;        // largest tempo change between consecutive tracks
+const RUN_MAX = 5;            // most tracks of one genre in a row
+let mood = null;              // { lo, hi } BPM range picked as a mood; null = any
+let allGenres = false;        // "All genres": tempo flow only, no genre runs
+let chosen = '';              // the Genre picker: '' auto, '*' all, or a genre
+
+// Fits the picked mood: a trusted BPM inside its range.
+function moodOK(t) {
+  if (!mood) return true;
+  const b = bpmById[t.id];
+  return !!b && !unsure.has(t.id) && b >= mood.lo && b <= mood.hi;
+}
+const played = new Set();  // handed to a deck this session; reset when all are used
+let lastPicked = null;     // the track the next pick has to follow
+let genre = null;          // current genre run
+let runCount = 0;
+let runTarget = 0;
+let readyCount = 0;
+let queue = [];
+const bad = new Set();
+let active = null;      // deck currently heard
+let playing = false;
+let auto = true;
+let introSkip = 5;      // seconds of each song skipped (Settings; 0 = none)
+let lastStyle = null;
+let mix = null;         // { out, inc, style, cancelled, timers }
+let waiter = null;      // { deck, resolve } while waiting for a deck to start
+let skipsInARow = 0;
+let lastPlanText = '';
+let pendingMix = null;  // timer for a mix due within the next tick
+
+function other(d) { return d === 'A' ? 'B' : 'A'; }
+
+function post(type, data) {
+  try { Android.onEvent(JSON.stringify(Object.assign({ type: type }, data || {}))); } catch (e) {}
+}
+
+// Tempo distance as a fraction of `b`. Plain tempo only: a 190 and a 95 are
+// far apart on the dance floor, whatever the maths of half-time says.
+function tempoGap(a, b) {
+  if (!a || !b) return null;
+  return Math.abs(a - b) / b;
+}
+
+function bpmOf(t) { return t ? bpmById[t.id] || 0 : 0; }
+
+// Closest in tempo to `ref`, preferring tracks whose tempo is trusted.
+// Tracks with no BPM come last, in (shuffled) queue order.
+// A random whole number below n, from the browser's cryptographic random
+// source (Math.random if that is missing).
+function rand(n) {
+  try { const a = new Uint32Array(1); crypto.getRandomValues(a); return a[0] % n; }
+  catch (e) { return Math.floor(Math.random() * n); }
+}
+
+// A random track from those near `refBpm` in tempo: within 4% if any, else
+// within MAX_JUMP, else the closest. No reference tempo: any, at random.
+function pickNear(pool, refBpm) {
+  if (pool.length === 0) return null;
+  if (!refBpm) return pool[rand(pool.length)];
+  const trusted = pool.filter(function (t) { return bpmOf(t) && !unsure.has(t.id); });
+  for (const limit of [0.04, MAX_JUMP]) {
+    const near = trusted.filter(function (t) { return tempoGap(refBpm, bpmOf(t)) <= limit; });
+    if (near.length) return near[rand(near.length)];
+  }
+  return closestTo(pool, refBpm);
+}
+
+function closest(pool, ref) {
+  return closestTo(pool, bpmOf(ref));
+}
+
+function closestTo(pool, refBpm) {
+  let best = null, bestScore = Infinity;
+  for (const t of pool) {
+    const g = tempoGap(refBpm, bpmOf(t));
+    if (g === null) continue;
+    const score = g + (unsure.has(t.id) ? 1 : 0);
+    if (score < bestScore) { best = t; bestScore = score; }
+  }
+  return best || pool[0];
+}
+
+// Tracks within MAX_JUMP of `ref` with a trusted tempo. Everything, if `ref`
+// has no tempo to compare against.
+function withinJump(pool, ref) {
+  const refBpm = bpmOf(ref);
+  if (!refBpm) return pool;
+  return pool.filter(function (t) {
+    const g = tempoGap(refBpm, bpmOf(t));
+    return g !== null && g <= MAX_JUMP && !unsure.has(t.id);
+  });
+}
+
+// Same song, maybe another upload: one id, or song names (t.pre, the first
+// 10 letters, from Kotlin) that match. A name under 10 letters also matches a
+// longer one that starts with it ("withoutme", "withoutmee" from "(Explicit)").
+// Names of 3 letters or fewer never match on letters alone.
+function sameSong(a, b) {
+  if (a.id === b.id) return true;
+  const p = a.pre || '', q = b.pre || '';
+  if (p.length < 4 || q.length < 4) return false;
+  if (p === q) return true;
+  const short = p.length < q.length ? p : q, long = p.length < q.length ? q : p;
+  return short.length < 10 && long.indexOf(short) === 0;
+}
+
+// On a deck already, or the same song under another upload.
+function onDeck(t) {
+  return ['A', 'B'].some(function (d) { return decks[d].track && sameSong(decks[d].track, t); });
+}
+
+// The last RECENT_MAX songs loaded onto a deck. They stay out even when the
+// played list starts over, so a song never comes straight back.
+const RECENT_MAX = 20;
+const recent = [];
+function isRecent(t) { return recent.some(function (x) { return sameSong(x, t); }); }
+// Drops recent songs from `pool`, unless that would leave nothing.
+function notRecent(pool) {
+  const rest = pool.filter(function (t) { return !isRecent(t); });
+  return rest.length ? rest : pool;
+}
+
+// Starts a new run of `g`: one of its tracks near `ref` in tempo, at random, or null.
+function startRun(g, ref) {
+  const pool = notRecent(queue.filter(function (t) {
+    return genreById[t.id] === g && !bad.has(t.id) && !played.has(t.id) && !onDeck(t) && moodOK(t);
+  }));
+  if (pool.length === 0) return null;
+  const pick = pickNear(pool, bpmOf(ref));
+  genre = g;
+  runCount = 1;
+  runTarget = RUN_MAX;
+  played.add(pick.id);
+  lastPicked = pick;
+  return pick;
+}
+
+// Picked in the app: '' = auto (rotate genres), '*' = all genres (no genre
+// rule), else a genre to start in (then rotate as usual). Before play it
+// sets where to start; while playing it re-cues the idle deck to match.
+function pickGenre(g) {
+  chosen = g || '';
+  allGenres = g === '*';
+  const named = g && g !== '*' ? g : null;
+  if (!playing || !active) {
+    genre = named;
+    runCount = 0;
+    runTarget = RUN_MAX;
+    post('picked', { genre: g, cued: false });
+    return;
+  }
+  if (mix) { post('fatal', { message: 'Wait for the current mix to finish, then pick again.' }); return; }
+  if (!named) {
+    if (!allGenres) genre = null;   // auto: the next track starts a fresh run
+    recue(g);
+    return;
+  }
+  const idle = other(active);
+  const old = decks[idle].track;
+  const pick = startRun(named, decks[active].track);
+  if (!pick) {
+    // Say why: often the scan simply hasn't reached most songs yet.
+    const inGenre = queue.filter(function (t) { return genreById[t.id] === named; });
+    const fit = inGenre.filter(moodOK).length;
+    post('fatal', { message: mood
+      ? 'Only ' + fit + ' of ' + inGenre.length + ' ' + named + ' songs known so far fit this mood, all played. More appear as the scan fills in genres and tempos.'
+      : 'All ' + inGenre.length + ' ' + named + ' songs known so far have played. More appear as the scan fills in genres.' });
+    return;
+  }
+  if (old) played.delete(old.id);   // the replaced track can come round later
+  players[idle].setVolume(0);
+  setTrack(idle, pick, false);
+  post('picked', { genre: g, cued: true, title: pick.title });
+}
+
+// The first song of a new set: the picked genre and mood, from the middle of
+// the mood's tempo range (no mood: the middle of the genre's tempos), not
+// from the song playing now. Starts a fresh genre run.
+function firstOfSet() {
+  const base = notRecent(queue.filter(function (t) { return !bad.has(t.id) && !onDeck(t) && moodOK(t); }));
+  const named = chosen && chosen !== '*' ? chosen : null;
+  let pool = named ? base.filter(function (t) { return genreById[t.id] === named; }) : base;
+  if (!named && !allGenres) {
+    const withGenre = pool.filter(function (t) { return genreById[t.id]; });
+    if (withGenre.length) pool = withGenre;
+  }
+  if (pool.length === 0) return null;
+  let target = 0;
+  if (mood) target = (mood.lo + mood.hi) / 2;
+  else {
+    const bpms = pool.filter(function (t) { return bpmOf(t) && !unsure.has(t.id); }).map(bpmOf).sort(function (a, b) { return a - b; });
+    if (bpms.length) target = bpms[Math.floor(bpms.length / 2)];
+  }
+  const pick = pickNear(pool, target);
+  if (allGenres) { genre = null; runCount = 0; }
+  else { genre = genreById[pick.id] || null; runCount = genre ? 1 : 0; runTarget = RUN_MAX; }
+  played.add(pick.id);
+  lastPicked = pick;
+  return pick;
+}
+
+// New set: forgets what has played, then starts over from the picked genre
+// and mood. Playing: blends into it now. Not playing:
+// starts playing it.
+function newSet() {
+  if (queue.length === 0) { post('fatal', { message: 'Load a playlist first (Settings).' }); return; }
+  if (readyCount < 2) { post('fatal', { message: 'Players are still loading. Try again in a moment.' }); return; }
+  if (mix) { post('fatal', { message: 'Wait for the current mix to finish, then start a new set.' }); return; }
+  played.clear();
+  const pick = firstOfSet();
+  if (!pick) { post('fatal', { message: 'No songs fit this genre and mood yet.' }); return; }
+  clearTimeout(pendingMix);
+  pendingMix = null;
+  if (!playing || !active) {
+    playing = true;
+    if (!active) active = 'A';
+    players[active].setVolume(100);
+    setTrack(active, pick, true);
+    prepare(other(active));
+    post('playing', { playing: true, active: active });
+    return;
+  }
+  const idle = other(active);
+  players[idle].setVolume(0);
+  setTrack(idle, pick, false);
+  startMix();
+}
+
+// Swaps the cued track for a fresh pick under the current mood and genre
+// settings, following the track that is playing.
+function recue(g) {
+  if (!playing || !active) return;
+  if (mix) { post('fatal', { message: 'Wait for the current mix to finish, then pick again.' }); return; }
+  const idle = other(active);
+  const old = decks[idle].track;
+  if (old) {
+    played.delete(old.id);
+    if (runCount > 1 && genre && genreById[old.id] === genre) runCount--;
+  }
+  lastPicked = decks[active].track;
+  const pick = nextTrack();
+  if (!pick) { post('fatal', { message: 'No playable track fits these choices.' }); return; }
+  players[idle].setVolume(0);
+  setTrack(idle, pick, false);
+  post('picked', { genre: g === undefined ? (allGenres ? '*' : (genre || '')) : g, cued: true, title: pick.title });
+}
+
+function setMood(lo, hi) {
+  mood = lo > 0 ? { lo: lo, hi: hi } : null;
+  recue();
+}
+
+// Plays up to RUN_MAX tracks of one genre, each picked at random from those
+// near the one before in tempo (within 4%, else 8%), then moves to another
+// genre with a track that near, again at random. Without
+// genre data the whole queue counts as one genre and is ordered by tempo.
+function nextTrack() {
+  let fresh = queue.filter(function (t) { return !bad.has(t.id) && !played.has(t.id) && !onDeck(t); });
+  if (fresh.length === 0) {
+    played.clear();
+    fresh = queue.filter(function (t) { return !bad.has(t.id) && !onDeck(t); });
+    if (fresh.length === 0) return null;
+  }
+  if (mood) {
+    // Only tracks that fit the mood; once those are all played, go round
+    // them again. If none fit at all, say so and play outside it.
+    let m = fresh.filter(moodOK);
+    if (m.length === 0) {
+      m = queue.filter(function (t) { return !bad.has(t.id) && !onDeck(t) && moodOK(t); });
+      if (m.length) played.clear();
+      else post('fatal', { message: 'No songs with a known tempo fit this mood; playing outside it.' });
+    }
+    if (m.length) fresh = m;
+  }
+  fresh = notRecent(fresh);
+  const g = function (t) { return genreById[t.id] || null; };
+  let pick = null;
+
+  if (allGenres) {
+    // No genre rule: just the closest tempo, within the jump limit if possible.
+    const near = withinJump(fresh, lastPicked);
+    pick = pickNear(near.length ? near : fresh, bpmOf(lastPicked));
+    genre = null;
+    runCount = 0;
+    played.add(pick.id);
+    lastPicked = pick;
+    return pick;
+  }
+
+  if (genre && runCount === 0) {
+    // A starting genre picked before play.
+    const first = startRun(genre, lastPicked);
+    if (first) return first;
+  }
+  const same = genre ? fresh.filter(function (t) { return g(t) === genre; }) : [];
+  // Other genres' tracks close enough in tempo to switch to.
+  const bridges = function () {
+    return withinJump(fresh.filter(function (t) { return g(t) && g(t) !== genre; }), lastPicked);
+  };
+  const startNew = function (t) {
+    genre = g(t);
+    runCount = 1;
+    runTarget = RUN_MAX;
+    return t;
+  };
+
+  if (genre && runCount < runTarget) {
+    // Mid-run: the closest same-genre track within the jump limit; failing
+    // that, move on early to a close enough genre. Failing both, the
+    // closest track in any genre (below): tempo flow beats finishing a run.
+    const near = withinJump(same, lastPicked);
+    if (near.length) { pick = pickNear(near, bpmOf(lastPicked)); runCount++; }
+    else {
+      const b = bridges();
+      if (b.length) pick = startNew(pickNear(b, bpmOf(lastPicked)));
+    }
+  }
+  if (!pick && genre) {
+    // Run done: switch to the closest other genre within the jump limit;
+    // none that close, the closest other genre anyway (the run never goes
+    // past RUN_MAX).
+    const b = bridges();
+    const others = fresh.filter(function (t) { return g(t) && g(t) !== genre; });
+    if (b.length) pick = startNew(pickNear(b, bpmOf(lastPicked)));
+    else if (others.length && runCount >= runTarget) pick = startNew(closest(others, lastPicked));
+    else if (runCount >= runTarget) {
+      // Every other genre's songs have played this round: bring one back
+      // (avoiding the last RECENT_MAX) rather than run past RUN_MAX.
+      const back = notRecent(queue.filter(function (t) {
+        return g(t) && g(t) !== genre && !bad.has(t.id) && !onDeck(t) && moodOK(t);
+      }));
+      if (back.length) pick = startNew(closest(back, lastPicked));
+    }
+  }
+  if (!pick) {
+    // Nothing within reach (or no genre yet): the closest track anywhere,
+    // preferring one with a genre so runs can start.
+    const withGenre = fresh.filter(function (t) { return g(t); });
+    const pool = withGenre.length ? withGenre : fresh;
+    pick = closest(pool, lastPicked);
+    // The same genre carries its run on rather than starting a new one; if
+    // the run is done and nothing else fits (a mood can leave one genre),
+    // a fresh run of it starts, so the counter never passes RUN_MAX.
+    if (g(pick) && g(pick) === genre && runCount < runTarget) runCount++;
+    else if (g(pick)) startNew(pick);
+    else genre = null;
+  }
+  played.add(pick.id);
+  lastPicked = pick;
+  return pick;
+}
+
+// play: start it now (else cue it). blendIn: it is coming in through a mix.
+function setTrack(d, t, play, blendIn) {
+  decks[d].track = t;
+  if (t) { recent.push(t); if (recent.length > RECENT_MAX) recent.shift(); }
+  decks[d].r1 = rand(1e6) / 1e6;   // fixed per track, so its plan doesn't flicker
+  decks[d].r2 = rand(1e6) / 1e6;
+  if (!t) { post('deck', { deck: d, title: '', id: '' }); return; }
+  post('deck', {
+    deck: d, title: t.title, id: t.id, bpm: bpmById[t.id] || 0, est: estimated.has(t.id), unsure: unsure.has(t.id),
+    genre: genreById[t.id] || '', run: genre ? runCount : 0, of: genre ? runTarget : 0, dur: t.dur || 0,
+    hd: !!t.vid
+  });
+  players[d].setPlaybackRate(1);
+  // t.vid: a better-quality upload of the same song, when one was found.
+  // A song that comes in through a blend (cued, or swapped in mid-mix) skips
+  // the first seconds (Settings), past most silent or spoken intros; one that
+  // starts on its own, like the first of a set, plays from the beginning.
+  const video = { videoId: t.vid || t.id, startSeconds: !play || blendIn ? introSkip : 0 };
+  if (play) players[d].loadVideoById(video);
+  else players[d].cueVideoById(video);
+}
+
+// Cue the next track on the idle deck so it is buffered before the mix.
+function prepare(d) {
+  players[d].setVolume(0);
+  setTrack(d, nextTrack(), false);
+}
+
+// ---- Planning: when to mix and how ----------------------------------------
+
+function durationOf(d) {
+  const p = players[d];
+  const live = p && p.getDuration ? p.getDuration() : 0;
+  return live > 0 ? live : ((decks[d].track && decks[d].track.dur) || 0);
+}
+
+// How big the tempo change is.
+function gapClass(a, b) {
+  if (!a || !b) return 'unknown';
+  const g = Math.abs(a - b) / b;
+  return g <= 0.04 ? 'close' : g <= MAX_JUMP ? 'near' : 'far';
+}
+
+function chooseStyle(d) {
+  const t = decks[d].track;
+  const inc = decks[other(d)].track;
+  const a = t && !unsure.has(t.id) ? bpmById[t.id] : 0;
+  const b = inc && !unsure.has(inc.id) ? bpmById[inc.id] : 0;
+  const gap = gapClass(a, b);
+  let pool = gap === 'close' ? SMOOTH : gap === 'near' ? OVERLAPS : BOLD;
+  if (a && b && b > a * 1.02) pool = pool.concat(['riser']);
+  // Never the same style twice in a row; fixed per track so the plan shown
+  // doesn't flicker.
+  const fresh = pool.filter(function (s) { return s !== lastStyle; });
+  if (fresh.length) pool = fresh;
+  return pool[Math.floor(decks[d].r2 * pool.length)];
+}
+
+// The first phrase boundary at or after mixStart (at most PHRASE_SLACK
+// seconds later) when the BPM is known; otherwise mixStart itself. The grid
+// assumes the first beat falls at 0:00, so alignment is approximate.
+function mixPoint(d, style) {
+  const t = decks[d].track;
+  const dur = durationOf(d);
+  const len = STYLES[style].len;
+  if (dur > 0 && dur < mixStart + PHRASE_SLACK + len + 5) {
+    return Math.max(20, dur - len - 3);          // short track: just before the end
+  }
+  const bpm = bpmById[t.id];
+  if (bpm) {
+    const beat = 60 / bpm;
+    for (const beats of [32, 16, 8]) {
+      const phrase = beats * beat;
+      const x = Math.ceil(mixStart / phrase) * phrase;
+      if (x <= mixStart + PHRASE_SLACK) return x;
+    }
+  }
+  return mixStart;
+}
+
+function plan(d) {
+  if (!decks[d].track) return null;
+  const style = chooseStyle(d);
+  return { style: style, at: mixPoint(d, style) };
+}
+
+function postPlan(d, p) {
+  const text = p ? d + '|' + p.style + '|' + Math.round(p.at) : '';
+  if (text === lastPlanText) return;
+  lastPlanText = text;
+  post('plan', p ? { deck: d, style: STYLES[p.style].label, at: p.at, bpm: bpmById[decks[d].track.id] || 0 } : { deck: d, style: '', at: 0 });
+}
+
+// ---- Player events ---------------------------------------------------------
+
+function onYouTubeIframeAPIReady() {
+  ['A', 'B'].forEach(function (d) {
+    players[d] = new YT.Player('p' + d, {
+      width: '100%',
+      height: '100%',
+      playerVars: { playsinline: 1, rel: 0, origin: location.origin },
+      events: {
+        onReady: function () { if (++readyCount === 2) post('ready', {}); },
+        onStateChange: function (e) { onState(d, e.data); },
+        onError: function (e) { onError(d, e.data); }
+      }
+    });
+  });
+}
+
+function onState(d, s) {
+  decks[d].state = s;
+  post('state', { deck: d, state: s });
+  if (s === YT.PlayerState.PLAYING) {
+    if (waiter && waiter.deck === d) { const w = waiter; waiter = null; w.resolve(true); }
+    if (d === active && !mix) skipsInARow = 0;
+  }
+  if (s === YT.PlayerState.PAUSED && d === active && playing && !mix) {
+    // Paused from outside the app (it left the screen, a call, headphones
+    // out): a real stop, so the app shows Play and Play resumes here.
+    stop();
+  }
+  if (s === YT.PlayerState.ENDED && d === active && playing && !mix) {
+    // Ran out before a mix could start: cut straight to the other deck.
+    hardCut();
+  }
+}
+
+function onError(d, code) {
+  const t = decks[d].track;
+  if (t) bad.add(t.id);
+  post('error', { deck: d, code: code, reason: ERRORS[code] || ('player error ' + code), title: t ? t.title : '' });
+  if (++skipsInARow > MAX_SKIPS_IN_A_ROW) {
+    post('fatal', { message: MAX_SKIPS_IN_A_ROW + ' tracks in a row failed to play. Stopped.' });
+    stop();
+    return;
+  }
+  if (waiter && waiter.deck === d) {
+    // A mix is waiting on this deck; it swaps in another track itself.
+    const w = waiter; waiter = null; w.resolve(false);
+  } else if (d === active && playing && !mix) {
+    setTrack(d, nextTrack(), true);
+    players[d].setVolume(100);
+  } else if (mix && d === mix.inc) {
+    // Failed while cued for a mix that hasn't reached it yet: cue another.
+    setTrack(d, nextTrack(), false);
+  } else {
+    prepare(d);
+  }
+}
+
+// ---- Transport -------------------------------------------------------------
+
+function play() {
+  if (queue.length === 0) { post('fatal', { message: 'Load a playlist first (Settings).' }); return; }
+  if (readyCount < 2) { post('fatal', { message: 'Players are still loading. Try again in a moment.' }); return; }
+  playing = true;
+  if (!active) {
+    active = 'A';
+    players.A.setVolume(100);
+    setTrack('A', nextTrack(), true);
+    prepare('B');
+  } else {
+    players[active].setVolume(100);
+    players[active].playVideo();
+  }
+  post('playing', { playing: true, active: active });
+}
+
+function stop() {
+  clearTimeout(pendingMix);
+  pendingMix = null;
+  cancelMix();
+  playing = false;
+  ['A', 'B'].forEach(function (d) { if (players[d]) players[d].pauseVideo(); });
+  if (active) { players[active].setVolume(100); players[active].setPlaybackRate(1); }
+  post('playing', { playing: false, active: active });
+}
+
+// ---- Mixing ----------------------------------------------------------------
+
+function startMix(styleKey) {
+  if (!playing || !active || mix) return;
+  const out = active, inc = other(active);
+  if (!decks[inc].track) prepare(inc);
+  if (!decks[inc].track) { post('fatal', { message: 'No playable track to mix into.' }); return; }
+  const style = styleKey || chooseStyle(out);
+  mix = { out: out, inc: inc, style: style, cancelled: false, timers: [] };
+  lastStyle = style;
+  post('mixing', { from: out, to: inc, style: STYLES[style].label });
+  const m = mix;
+  STYLES[style].run(context(m)).then(function () {
+    if (!m.cancelled) finishMix(m);
+  }).catch(function (e) {
+    if (m.cancelled) return;
+    post('fatal', { message: 'Mix failed: ' + (e && e.message ? e.message : e) });
+    cancelMix();
+  });
+}
+
+// The toolkit each style is written with. Every step checks for cancellation.
+function context(m) {
+  const c = {
+    out: m.out,
+    inc: m.inc,
+    vol: function (d, v) { if (!m.cancelled) players[d].setVolume(Math.round(v)); },
+    rate: function (d, r) { if (!m.cancelled) players[d].setPlaybackRate(r); },
+    getVol: function (d) { return players[d].getVolume ? players[d].getVolume() : 100; },
+    now: function (d) { return players[d].getCurrentTime ? players[d].getCurrentTime() : 0; },
+    seek: function (d, t) { if (!m.cancelled) players[d].seekTo(t, true); },
+    // One beat of the outgoing song in ms (half a second when its tempo isn't known).
+    beatMs: function () { const bpm = c.bpm(); return bpm ? 60000 / bpm : 500; },
+    // Moves both volumes from where they are to the targets over ms.
+    fadeTo: function (outTo, incTo, ms) {
+      const o0 = c.getVol(m.out), i0 = c.getVol(m.inc);
+      return c.animate(ms, function (p) { c.vol(m.out, o0 + (outTo - o0) * p); c.vol(m.inc, i0 + (incTo - i0) * p); });
+    },
+    // The outgoing song's trusted BPM, or 0.
+    bpm: function () {
+      const t = decks[m.out].track;
+      return t && !unsure.has(t.id) ? bpmById[t.id] || 0 : 0;
+    },
+    // Waits for the outgoing song's next beat. Its beat grid is assumed to
+    // start at 0:00, so this is approximate.
+    onBeat: function () {
+      const bpm = c.bpm();
+      if (!bpm) return Promise.resolve();
+      const beat = 60 / bpm;
+      const now = players[m.out].getCurrentTime ? players[m.out].getCurrentTime() : 0;
+      const next = Math.ceil(now / beat + 0.001) * beat;
+      return c.wait(Math.max(0, (next - now) * 1000));
+    },
+    // About `target` seconds as whole bars (4 beats) of the outgoing song,
+    // kept within 7-9 s; `target` itself when the tempo isn't known or no
+    // whole number of bars fits.
+    barsMs: function (target) {
+      const bpm = c.bpm();
+      if (!bpm) return target * 1000;
+      const bar = 4 * 60 / bpm;
+      let n = Math.max(1, Math.round(target / bar));
+      while (n * bar > 9.05 && n > 1) n--;
+      while (n * bar < 6.95) n++;
+      return n * bar > 9.05 ? target * 1000 : n * bar * 1000;
+    },
+    wait: function (ms) {
+      return new Promise(function (resolve, reject) {
+        m.timers.push(setTimeout(function () { m.cancelled ? reject(new Error('cancelled')) : resolve(); }, ms));
+      });
+    },
+    // Steps volume from its current level to `to` over ms.
+    ramp: function (d, to, ms) {
+      const from = players[d].getVolume ? players[d].getVolume() : 100;
+      return c.animate(ms, function (p) { c.vol(d, from + (to - from) * p); });
+    },
+    // Equal-power crossfade: the total loudness stays even through the blend.
+    crossfade: function (ms) {
+      return c.animate(ms, function (p) {
+        c.vol(m.out, 100 * Math.cos(p * Math.PI / 2));
+        c.vol(m.inc, 100 * Math.sin(p * Math.PI / 2));
+      });
+    },
+    animate: function (ms, step) {
+      return new Promise(function (resolve, reject) {
+        const t0 = performance.now();
+        const id = setInterval(function () {
+          if (m.cancelled) { clearInterval(id); reject(new Error('cancelled')); return; }
+          const p = Math.min(1, (performance.now() - t0) / ms);
+          step(p);
+          if (p >= 1) { clearInterval(id); resolve(); }
+        }, 50);
+        m.timers.push(id);
+      });
+    },
+    // Starts the incoming deck at the given volume and waits until it is
+    // really playing. A track that fails is swapped for the next, up to 3 times.
+    startIncoming: async function (volume) {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        if (m.cancelled) throw new Error('cancelled');
+        if (attempt > 0) {
+          const t = nextTrack();
+          if (!t) break;
+          setTrack(m.inc, t, true, true);
+        }
+        players[m.inc].setVolume(volume);
+        if (attempt === 0) players[m.inc].playVideo();
+        const ok = await waitPlaying(m.inc, m);
+        if (ok) return;
+        if (!m.cancelled && decks[m.inc].state !== YT.PlayerState.PLAYING) {
+          const t = decks[m.inc].track;
+          if (t && !bad.has(t.id)) {
+            bad.add(t.id);
+            post('error', { deck: m.inc, code: 0, reason: 'did not start within ' + (START_TIMEOUT_MS / 1000) + 's', title: t.title });
+          }
+        }
+      }
+      throw new Error('no track on deck ' + m.inc + ' would start');
+    }
+  };
+  return c;
+}
+
+function waitPlaying(d, m) {
+  if (decks[d].state === YT.PlayerState.PLAYING) return Promise.resolve(true);
+  return new Promise(function (resolve) {
+    waiter = { deck: d, resolve: resolve };
+    m.timers.push(setTimeout(function () {
+      if (waiter && waiter.resolve === resolve) { waiter = null; resolve(false); }
+    }, START_TIMEOUT_MS));
+  });
+}
+
+function finishMix(m) {
+  m.timers.forEach(function (t) { clearTimeout(t); clearInterval(t); });
+  mix = null;
+  active = m.inc;   // before the old deck pauses, so that pause isn't taken for an outside one
+  players[m.out].pauseVideo();
+  players[m.out].setPlaybackRate(1);
+  players[m.inc].setVolume(100);
+  skipsInARow = 0;
+  post('mixed', { active: active, style: STYLES[m.style].label });
+  prepare(m.out);
+}
+
+function cancelMix() {
+  if (!mix) return;
+  const m = mix;
+  m.cancelled = true;
+  m.timers.forEach(function (t) { clearTimeout(t); clearInterval(t); });
+  if (waiter) { const w = waiter; waiter = null; w.resolve(false); }
+  mix = null;
+  players[m.inc].pauseVideo();
+  players[m.inc].setVolume(0);
+  players[m.out].setPlaybackRate(1);
+  players[m.out].setVolume(100);
+}
+
+function hardCut() {
+  const inc = other(active);
+  if (!decks[inc].track) prepare(inc);
+  active = inc;
+  players[inc].setVolume(100);
+  players[inc].playVideo();
+  post('mixed', { active: active, style: 'Cut (track ended)' });
+  prepare(other(inc));
+}
+
+// Position updates for the UI, and the automatic mix at the planned point.
+setInterval(function () {
+  if (!playing || !active || !players[active] || !players[active].getDuration) return;
+  const cur = players[active].getCurrentTime() || 0;
+  const dur = durationOf(active);
+  post('tick', { deck: active, cur: cur, dur: dur });
+  if (mix) return;
+  const p = plan(active);
+  postPlan(active, auto ? p : null);
+  if (!auto || !p || decks[active].state !== YT.PlayerState.PLAYING) return;
+  const due = p.at - cur;
+  if (due <= 0) {
+    startMix(p.style);
+  } else if (due <= 0.6 && !pendingMix) {
+    // Within this tick: fire on the exact moment rather than up to 0.5 s late.
+    const deck = active;
+    pendingMix = setTimeout(function () {
+      pendingMix = null;
+      if (auto && active === deck && !mix) startMix(p.style);
+    }, due * 1000);
+  }
+}, 500);
+
+// Called from Kotlin.
+window.dj = {
+  setQueue: function (tracks) {
+    queue = tracks.slice();
+    for (let i = queue.length - 1; i > 0; i--) {   // shuffle
+      const j = rand(i + 1);
+      const tmp = queue[i]; queue[i] = queue[j]; queue[j] = tmp;
+    }
+    bad.clear();
+    played.clear();
+    lastPicked = null;
+    genre = null;
+    post('queue', { size: queue.length });
+  },
+  // A new mix of playlists while playing: the decks keep what they hold,
+  // played songs stay played, and the cued song is re-picked from the new set.
+  updateQueue: function (tracks) {
+    const old = {};
+    queue.forEach(function (t) { old[t.id] = t; });
+    queue = tracks.map(function (t) { return old[t.id] || t; });
+    for (let i = queue.length - 1; i > 0; i--) {   // shuffle
+      const j = rand(i + 1);
+      const tmp = queue[i]; queue[i] = queue[j]; queue[j] = tmp;
+    }
+    post('queue', { size: queue.length });
+    recue();
+  },
+  setBpm: function (id, bpm) { if (bpm > 0) { bpmById[id] = bpm; estimated.delete(id); } },
+  // [{id, bpm, genre}], from the background scan.
+  setInfo: function (list) {
+    list.forEach(function (x) {
+      if (x.bpm > 0) {
+        bpmById[x.id] = x.bpm;
+        if (x.est) estimated.add(x.id); else estimated.delete(x.id);
+        if (x.unsure) unsure.add(x.id); else unsure.delete(x.id);
+      }
+      if (x.genre) genreById[x.id] = x.genre;
+    });
+  },
+  pickGenre: pickGenre,
+  newSet: newSet,
+  setMood: setMood,
+  play: play,
+  stop: stop,
+  mix: function () { startMix(); },
+  setAuto: function (on) { auto = !!on; },
+  setMixStart: function (sec) { if (sec >= 30) mixStart = sec; },
+  // Play a better upload of track `id` from now on; if it is the cued track,
+  // cue the new upload in its place (never touches a deck that is playing).
+  swap: function (id, vid, dur) {
+    const t = queue.find(function (x) { return x.id === id; });
+    if (!t || t.vid === vid) return;
+    t.vid = vid;
+    if (dur > 0) t.dur = dur;
+    ['A', 'B'].forEach(function (d) {
+      const busy = d === active || (mix && (d === mix.inc || d === mix.out));
+      if (decks[d].track === t && !busy) {
+        players[d].setVolume(0);
+        setTrack(d, t, false);
+      }
+    });
+  },
+  setIntroSkip: function (sec) { introSkip = sec > 0 ? sec : 0; }
+};
+</script>
+<script src="https://www.youtube.com/iframe_api"></script>
+</body>
+</html>

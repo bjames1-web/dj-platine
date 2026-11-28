@@ -1,0 +1,97 @@
+name: Build
+
+# Every push and pull request builds the app. Publishing a release on GitHub
+# (with a new tag such as v1.0.0) builds it and attaches the signed APK, its
+# SHA-256 and the release notes.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      # The signing key lives only in repository secrets. Without them (forks,
+      # pull requests) the build still works, signed with a throwaway debug key.
+      - name: Decode signing key
+        env:
+          DJP_KEYSTORE_BASE64: ${{ secrets.DJP_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$DJP_KEYSTORE_BASE64" ]; then
+            echo "$DJP_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/djplatine.jks"
+            echo "DJP_KEYSTORE_FILE=$RUNNER_TEMP/djplatine.jks" >> "$GITHUB_ENV"
+          else
+            echo "No signing secret: debug-signed build."
+          fi
+
+      # Build numbers start above the development builds, so a release installs
+      # over them as an update.
+      - name: Build number
+        run: echo "BUILD_NUMBER=$((100 + ${{ github.run_number }}))" >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        env:
+          DJP_KEYSTORE_PASSWORD: ${{ secrets.DJP_KEYSTORE_PASSWORD }}
+          DJP_KEY_ALIAS: ${{ secrets.DJP_KEY_ALIAS }}
+          DJP_KEY_PASSWORD: ${{ secrets.DJP_KEY_PASSWORD }}
+          BUILD_COMMIT: ${{ github.sha }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Stage APK
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk dj-platine.apk
+          sha256sum dj-platine.apk | tee dj-platine.apk.sha256
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dj-platine-apk
+          path: |
+            dj-platine.apk
+            dj-platine.apk.sha256
+          retention-days: 14
+
+      - name: Release notes
+        if: github.event_name == 'release'
+        run: |
+          cp RELEASE_NOTES.md release-body.md
+          printf '\n**SHA-256 of dj-platine.apk:** `%s`\n' "$(cut -d' ' -f1 dj-platine.apk.sha256)" >> release-body.md
+
+      - name: Publish release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.release.tag_name }}
+          name: DJ Platine ${{ github.event.release.tag_name }}
+          body_path: release-body.md
+          make_latest: true
+          files: |
+            dj-platine.apk
+            dj-platine.apk.sha256

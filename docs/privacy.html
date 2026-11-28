@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DJ Platine · Privacy policy</title>
+<style>
+  body { margin: 0; background: #0E0F12; color: #F4F4F5; font: 16px/1.6 system-ui, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { letter-spacing: -0.02em; }
+  h2 { color: #FF9B80; font-size: 18px; margin-top: 32px; }
+  a { color: #FF9B80; }
+  .muted { color: #A1A4AD; }
+</style>
+</head>
+<body>
+<main>
+<h1>DJ Platine — Privacy policy</h1>
+<p class="muted">Last updated: 28 November 2026</p>
+
+<p>DJ Platine is a free, open-source Android app that plays a YouTube playlist on two decks and mixes between songs.
+This policy explains what data the app handles. In short: there is no DJ Platine server, no account, no analytics
+and no ads. Everything the app stores stays on your phone.</p>
+
+<h2>YouTube API Services</h2>
+<p>DJ Platine uses YouTube API Services. By using the app you agree to be bound by the
+<a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a>. YouTube's handling of data is described in the
+<a href="https://policies.google.com/privacy">Google Privacy Policy</a>.</p>
+<p>The app reads the playlist you give it (video titles, channel names, lengths and whether each video can be played)
+using the YouTube Data API key you supply, and plays videos in YouTube's own embedded players. When videos play, YouTube
+and Google receive the information their players collect, as the Google Privacy Policy describes. DJ Platine does not
+sign in to your Google or YouTube account and cannot see your account data.</p>
+
+<h2>What is stored on your phone</h2>
+<ul>
+  <li><b>Your API keys</b> (YouTube Data API, and Gemini if you add one), encrypted with a key held in the Android Keystore.</li>
+  <li><b>Your playlist link and the playlist's contents</b> as read from YouTube: video IDs, titles, channel names and lengths.
+    With "Refresh playlist monthly" on (the default), this is re-read from YouTube when it is 25 or more days old.</li>
+  <li><b>Genres and tempos</b> found for each song, and your choices (mood, genre, mix style).</li>
+</ul>
+<p>None of this leaves your phone except as described below. It is not backed up by the app.</p>
+
+<h2>What is sent elsewhere, and why</h2>
+<ul>
+  <li><b>YouTube (Google)</b>: your playlist ID and YouTube API key, to read the playlist; video IDs, to play them.</li>
+  <li><b>Gemini (Google), only if you add a Gemini API key</b>: song titles and channel names, with your key, to sort songs into genres and
+    estimate their tempo. Under Google's terms for the Gemini API, requests made on the free (unpaid) tier may be used by
+    Google to improve its products and may be read by human reviewers. Only song titles and channel names are sent.
+    See Google's <a href="https://ai.google.dev/terms">Gemini API terms</a>.</li>
+  <li><b>Deezer</b>: artist and song title searches, without any key or account, to look up measured tempos and album genres.
+    See <a href="https://www.deezer.com/legal/personal-datas.php">Deezer's privacy policy</a>.</li>
+</ul>
+<p>DJ Platine's developer receives none of this data.</p>
+
+<h2>Deleting your data</h2>
+<p>In the app, open Settings and tap <b>Delete all my data</b>. This removes your keys, saved playlist, genres, tempos
+and choices from the phone. Uninstalling the app also deletes everything it stored. Your API keys can be deleted or
+restricted at any time in Google Cloud Console and Google AI Studio.</p>
+
+<h2>Children</h2>
+<p>DJ Platine is not directed at children under 13.</p>
+
+<h2>Changes</h2>
+<p>Changes to this policy are published on this page, with a new date above, and in the app's source repository.</p>
+
+<h2>Contact</h2>
+<p><a href="mailto:bjames1@gmail.com">bjames1@gmail.com</a></p>
+
+<p class="muted">DJ Platine is not affiliated with, endorsed by or sponsored by YouTube, Google or Deezer.</p>
+</main>
+</body>
+</html>

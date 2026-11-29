@@ -58,6 +58,10 @@ free and open source so anyone can check every line.
   blends start on the beat.
 - **Pick the next song.** The Next card shows the cued song's genre and tempo; swipe it left
   (or tap ›) for a different one, right (or ‹) to go back.
+- **The Crate.** Every song in your playlists, searchable. Give a song a *start marker* to skip
+  talking or a prelude (preview it in the Crate, nudge it to the second, or tap *Mark start*
+  while it plays), and mixes into it start there. Block a song and it never plays again;
+  unblock it any time.
 - **Any number of playlists.** Tick which ones make up the set; *Update all* picks up changes.
 - **Tempos and genres** from Deezer, no key needed. An optional Gemini key adds finer genres
   and tempo estimates where Deezer has none; Deezer's measured tempo always wins.

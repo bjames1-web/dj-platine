@@ -108,6 +108,10 @@ fun HelpScreen(onClose: () -> Unit) {
                 "hear the audio. So until you show it, it assumes each song's beat starts at 0:00, and most blends start off the beat.")
             Para("Tap beat (on the Now playing card): tap along 4–8 times on the beat. The app saves where that song's beat falls, " +
                 "and checks its tempo; if your taps disagree, it offers to use your tempo instead.")
+            Para("Start markers: many songs open with talking or a prelude. Mark start on the Now playing card saves where the music " +
+                "really begins, or open the Crate (Set › Crate, or Settings) to find any song, preview it while the set is stopped, and " +
+                "set its start to the second. Mixes into that song, and a set that opens with it, start there.")
+            Para("Blocking: in the Crate, block a song and it never plays again, from any playlist; unblock it there too.")
             Para("Earlier / Later (during a mix): nudge the new song 1/16 of a beat at a time until the beats line up; hold to keep going. " +
                 "The result is saved for that song.")
             Para("When both songs have a saved beat and close tempos, the new song is lined up before it becomes audible. " +

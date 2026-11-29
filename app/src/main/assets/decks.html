@@ -638,10 +638,12 @@ function setTrack(d, t, play, blendIn) {
   });
   players[d].setPlaybackRate(1);
   // t.vid: a better-quality upload of the same song, when one was found.
-  // A song that comes in through a blend (cued, or swapped in mid-mix) skips
-  // the first seconds (Settings), past most silent or spoken intros; one that
-  // starts on its own, like the first of a set, plays from the beginning.
-  const video = { videoId: t.vid || t.id, startSeconds: !play || blendIn ? introSkip : 0 };
+  // A song with a start marker (Crate) always starts there. Otherwise one that
+  // comes in through a blend (cued, or swapped in mid-mix) skips the first
+  // seconds (Settings), past most silent or spoken intros, and one that starts
+  // on its own, like the first of a set, plays from the beginning.
+  const start = t.start >= 0 ? t.start : (!play || blendIn ? introSkip : 0);
+  const video = { videoId: t.vid || t.id, startSeconds: start };
   if (play) players[d].loadVideoById(video);
   else players[d].cueVideoById(video);
 }
@@ -1145,6 +1147,28 @@ window.dj = {
   },
   pickGenre: pickGenre,
   tap: tap,
+  // Crate: a song's start marker (seconds; below 0 clears it).
+  setStart: function (id, sec) {
+    queue.forEach(function (t) { if (t.id === id) { if (sec >= 0) t.start = sec; else delete t.start; } });
+    if (active && !mix) {
+      const idle = other(active);
+      const t = decks[idle].track;
+      if (t && t.id === id) setTrack(idle, t, false);   // cue it again at the new start
+    }
+  },
+  // Crate: a blocked song leaves the queue; if it's cued, another takes its place.
+  block: function (id) {
+    queue = queue.filter(function (t) { return t.id !== id; });
+    post('queue', { size: queue.length });
+    if (playing && active && !mix) {
+      const t = decks[other(active)].track;
+      if (t && t.id === id) recue();
+    }
+  },
+  unblock: function (t) {
+    if (!queue.some(function (x) { return x.id === t.id; })) queue.splice(rand(queue.length + 1), 0, t);
+    post('queue', { size: queue.length });
+  },
   skip: skipNext,
   back: backNext,
   nudge: nudge,

@@ -110,6 +110,15 @@ class DjState {
     /** A short message that fades (not an error); count bumps to show it again. */
     var notice by mutableStateOf("")
     var noticeCount by mutableStateOf(0)
+    /** The Crate screen is open. */
+    var showCrate by mutableStateOf(false)
+    /** Start markers (seconds) and blocked songs, by song id. */
+    var markers by mutableStateOf(mapOf<String, Float>())
+    var blocked by mutableStateOf(setOf<String>())
+    /** The Crate preview player: position, length, playing. */
+    var pvTime by mutableStateOf(0.0)
+    var pvDur by mutableStateOf(0.0)
+    var pvPlaying by mutableStateOf(false)
     /** There's a skipped next song to go back to. */
     var canGoBack by mutableStateOf(false)
     /** Taps so far while tapping along; 0 when not tapping. */
@@ -169,6 +178,8 @@ class MainActivity : ComponentActivity() {
         state.showConsent = !prefs.getBoolean("consented", false)
         state.autoRefresh = prefs.getBoolean("autoRefresh", true)
         state.skipIntro = prefs.getBoolean("skipIntro", true)
+        state.markers = startMarkers.all.mapNotNull { (id, v) -> (v as? Float)?.let { id to it } }.toMap()
+        state.blocked = blockedSongs.all.keys.toSet()
         state.showSettings = vault.get(KeyVault.YOUTUBE).isBlank() || lists.isEmpty()
         showPlaylists()
         val deckView = buildDeckView()
@@ -196,6 +207,13 @@ class MainActivity : ComponentActivity() {
                     onUpdateAll = ::updateAll,
                     onRecheck = ::recheckDeezer,
                     onTappedBpm = ::answerTappedBpm,
+                    crate = CrateActions(
+                        songs = ::crateSongs,
+                        setMarker = ::setMarker,
+                        setBlocked = ::setBlocked,
+                        previewView = ::previewView,
+                        preview = ::pvJs,
+                    ),
                     onTogglePlaylist = ::togglePlaylist,
                     onMood = ::setMood,
                     onConsent = {
@@ -244,6 +262,103 @@ class MainActivity : ComponentActivity() {
         web?.evaluateJavascript(code, null)
     }
 
+    // ---- Crate: start markers, blocked songs, preview ----------------------
+
+    private val startMarkers by lazy { getSharedPreferences("startMarker", Context.MODE_PRIVATE) }
+    private val blockedSongs by lazy { getSharedPreferences("blocked", Context.MODE_PRIVATE) }
+
+    /** A song as the deck page takes it: id, title, length, name prefix, HD upload, start marker. */
+    private fun trackJson(t: Track): JSONObject {
+        val o = JSONObject().put("id", t.id).put("title", t.title).put("dur", t.durationSec).put("pre", songPrefix(t))
+        hd.known(t.id)?.let { (vid, dur) -> o.put("vid", vid); if (dur > 0) o.put("dur", dur) }
+        state.markers[t.id]?.let { o.put("start", it.toDouble()) }
+        return o
+    }
+
+    /** Every song in the saved playlists, once, for the Crate list. */
+    private fun crateSongs(): List<CrateSong> =
+        lists.flatMap { it.playable }.distinctBy { it.id }.map { t ->
+            val (artist, song) = BpmLookup.splitArtistTitle(t)
+            val g = genres.cached(t.id)
+            val tempo = TempoRules.resolve(measured(t.id), genres.estimate(t.id) ?: 0f, g)
+            CrateSong(
+                id = t.id,
+                vid = hd.known(t.id)?.first ?: t.id,
+                song = if (artist.isNotEmpty() && song.isNotEmpty()) song else t.title,
+                artist = artist,
+                genre = g.orEmpty(),
+                bpm = tempo?.let { (if (it.estimated) "~" else "") + Math.round(it.bpm) + " BPM" }.orEmpty(),
+            )
+        }
+
+    /** Sets (or with null clears) where a song starts; the decks follow at once. */
+    private fun setMarker(id: String, sec: Float?) {
+        if (sec == null) startMarkers.edit().remove(id).apply()
+        else startMarkers.edit().putFloat(id, sec).apply()
+        state.markers = if (sec == null) state.markers - id else state.markers + (id to sec)
+        js("dj.setStart(${JSONObject.quote(id)}, ${sec ?: -1f})")
+    }
+
+    /** Blocks a song from ever playing, or lets it back in. */
+    private fun setBlocked(id: String, block: Boolean) {
+        if (block) blockedSongs.edit().putBoolean(id, true).apply() else blockedSongs.edit().remove(id).apply()
+        state.blocked = if (block) state.blocked + id else state.blocked - id
+        val sel = store.selected()
+        tracks = lists.filter { it.playlistId in sel }.flatMap { it.playable }.distinctBy { it.id }.filter { it.id !in state.blocked }
+        state.setSize = tracks.size
+        if (block) js("dj.block(${JSONObject.quote(id)})")
+        else tracks.find { it.id == id }?.let { js("dj.unblock(${trackJson(it)})") }
+        countGenres()
+    }
+
+    private var preview: WebView? = null
+
+    /** The Crate's own player, made the first time it is shown. */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun previewView(): WebView = preview ?: WebView(this).apply {
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.mediaPlaybackRequiresUserGesture = false
+        webChromeClient = WebChromeClient()
+        setBackgroundColor(0xFF000000.toInt())
+        addJavascriptInterface(PreviewBridge(), "Preview")
+        val html = assets.open("preview.html").bufferedReader().use { it.readText() }
+        loadDataWithBaseURL("https://$packageName", html, "text/html", "utf-8", null)
+        preview = this
+    }
+
+    // The preview page takes a moment to load: a song asked for before then is
+    // held and loaded when it reports ready.
+    private var pvReady = false
+    private var pvPending: String? = null
+
+    private fun pvJs(code: String) {
+        if (!pvReady) {
+            if (code.startsWith("pv.load")) pvPending = code
+            return
+        }
+        preview?.evaluateJavascript(code, null)
+    }
+
+    /** Receives the preview player's position and state. */
+    inner class PreviewBridge {
+        @JavascriptInterface
+        fun onEvent(json: String) {
+            main.post {
+                val e = JSONObject(json)
+                when (e.optString("type")) {
+                    "time" -> { state.pvTime = e.optDouble("t"); state.pvDur = e.optDouble("dur") }
+                    "state" -> state.pvPlaying = e.optInt("state") == 1
+                    "ready" -> {
+                        pvReady = true
+                        pvPending?.let { preview?.evaluateJavascript(it, null) }
+                        pvPending = null
+                    }
+                }
+            }
+        }
+    }
+
     // While music plays the screen stays on and the app shows over the lock
     // screen, so the controls work without unlocking and the players stay
     // visible. Stopping hands the screen back to the normal lock screen.
@@ -280,6 +395,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         val screenOn = getSystemService(PowerManager::class.java)?.isInteractive != false
+        pvJs("pv.pause()")
         if (state.playing && screenOn) {
             js("dj.stop()")
             state.playing = false
@@ -296,6 +412,8 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         web?.destroy()
         web = null
+        preview?.destroy()
+        preview = null
         super.onDestroy()
     }
 
@@ -546,6 +664,10 @@ class MainActivity : ComponentActivity() {
         hd.clear()
         offsets.edit().clear().apply()
         manualBpm.edit().clear().apply()
+        startMarkers.edit().clear().apply()
+        blockedSongs.edit().clear().apply()
+        state.markers = emptyMap()
+        state.blocked = emptySet()
         getSharedPreferences("dj", Context.MODE_PRIVATE).edit().clear().apply()
         lists = emptyList()
         tracks = emptyList()
@@ -587,15 +709,11 @@ class MainActivity : ComponentActivity() {
      */
     private fun useSelection(restartScan: Boolean) {
         val sel = store.selected()
-        tracks = lists.filter { it.playlistId in sel }.flatMap { it.playable }.distinctBy { it.id }
+        tracks = lists.filter { it.playlistId in sel }.flatMap { it.playable }.distinctBy { it.id }.filter { it.id !in state.blocked }
         tracksById.clear()
         lists.flatMap { it.playable }.forEach { tracksById[it.id] = it }
         val arr = JSONArray()
-        tracks.forEach { t ->
-            val o = JSONObject().put("id", t.id).put("title", t.title).put("dur", t.durationSec).put("pre", songPrefix(t))
-            hd.known(t.id)?.let { (vid, dur) -> o.put("vid", vid); if (dur > 0) o.put("dur", dur) }
-            arr.put(o)
-        }
+        tracks.forEach { t -> arr.put(trackJson(t)) }
         js(if (state.playing) "dj.updateQueue($arr)" else "dj.setQueue($arr)")
         queueSent = true
         state.setSize = tracks.size

@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -111,6 +113,18 @@ private val AccentSoft = Color(0xFFFF9B80)
 private val AccentDim = Color(0xFF2A1C18)
 private val Warn = Color(0xFFFF8A80)
 
+/** A song as the Crate lists it. vid: the video the set would play (an HD upload if found). */
+data class CrateSong(val id: String, val vid: String, val song: String, val artist: String, val genre: String, val bpm: String)
+
+/** What the Crate screen needs from the app. */
+class CrateActions(
+    val songs: () -> List<CrateSong>,
+    val setMarker: (String, Float?) -> Unit,
+    val setBlocked: (String, Boolean) -> Unit,
+    val previewView: () -> WebView,
+    val preview: (String) -> Unit,
+)
+
 @Composable
 fun DjScreen(
     state: DjState,
@@ -124,6 +138,7 @@ fun DjScreen(
     onUpdateAll: () -> Unit,
     onRecheck: () -> Unit,
     onTappedBpm: (Boolean) -> Unit,
+    crate: CrateActions,
     onTogglePlaylist: (String) -> Unit,
     onMood: (String, Int, Int) -> Unit,
     onConsent: () -> Unit,
@@ -178,7 +193,7 @@ fun DjScreen(
                     EmptyState(openSettings)
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
-                        NowPlaying(state, auto, big = true, js = js, onTappedBpm = onTappedBpm, modifier = Modifier.weight(1.3f))
+                        NowPlaying(state, auto, big = true, js = js, onTappedBpm = onTappedBpm, onMark = crate.setMarker, modifier = Modifier.weight(1.3f))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             NextUp(state, big = true, js = js, modifier = Modifier.fillMaxWidth())
                             Transport(state, auto, onAuto, js, Modifier.fillMaxWidth().padding(top = 4.dp))
@@ -198,7 +213,7 @@ fun DjScreen(
                     if (state.playlists.isEmpty()) {
                         EmptyState(openSettings)
                     } else {
-                        NowPlaying(state, auto, big = false, js = js, onTappedBpm = onTappedBpm, modifier = Modifier.fillMaxWidth())
+                        NowPlaying(state, auto, big = false, js = js, onTappedBpm = onTappedBpm, onMark = crate.setMarker, modifier = Modifier.fillMaxWidth())
                         NextUp(state, big = false, js = js, modifier = Modifier.fillMaxWidth())
                         Transport(state, auto, onAuto, js, Modifier.fillMaxWidth())
                     }
@@ -214,7 +229,11 @@ fun DjScreen(
 
         if (showSet) {
             BackHandler { showSet = false }
-            SetPanel(state, js, onTogglePlaylist, onMood, onClose = { showSet = false })
+            SetPanel(state, js, onTogglePlaylist, onMood, onClose = { showSet = false }, onCrate = { showSet = false; state.showCrate = true })
+        }
+        if (state.showCrate) {
+            BackHandler { crate.preview("pv.pause()"); state.showCrate = false }
+            Crate(state, crate, js, onClose = { crate.preview("pv.pause()"); state.showCrate = false })
         }
         if (state.showSettings) {
             BackHandler { state.showSettings = false }
@@ -300,7 +319,8 @@ private fun songOf(d: DeckInfo): String = d.song.ifEmpty { d.title }
 
 @Composable
 private fun NowPlaying(
-    state: DjState, auto: Boolean, big: Boolean, js: (String) -> Unit, onTappedBpm: (Boolean) -> Unit, modifier: Modifier,
+    state: DjState, auto: Boolean, big: Boolean, js: (String) -> Unit, onTappedBpm: (Boolean) -> Unit,
+    onMark: (String, Float?) -> Unit, modifier: Modifier,
 ) {
     val name = state.active.ifEmpty { "A" }
     val d = state.deck(name)
@@ -380,10 +400,16 @@ private fun NowPlaying(
             }
         } else if (on) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val start = state.markers[d.id]
                 Text(
-                    if (d.beatSet) "Beat saved: mixes line up" else "Tap along on the beat to line up mixes",
-                    color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f),
+                    listOfNotNull(
+                        start?.let { "Starts at ${clock(it.toDouble())}" },
+                        if (d.beatSet) "beat saved" else "tap along to line up mixes",
+                    ).joinToString(" · ").replaceFirstChar { it.uppercase() },
+                    color = Muted, fontSize = 12.sp, maxLines = 2, modifier = Modifier.weight(1f),
                 )
+                // Where the music really starts, after any talking: mixes into this song start here.
+                PillButton("Mark start", filled = false, height = 36.dp, onClick = { onMark(d.id, state.curSec.toFloat()) })
                 PillButton(
                     if (state.tapCount > 0) "Tap ${state.tapCount}/8" else "Tap beat", filled = state.tapCount > 0, height = 36.dp,
                     onClick = { js("dj.tap()") },
@@ -514,6 +540,7 @@ private fun SetPanel(
     onTogglePlaylist: (String) -> Unit,
     onMood: (String, Int, Int) -> Unit,
     onClose: () -> Unit,
+    onCrate: () -> Unit,
 ) {
     var allLists by remember { mutableStateOf(false) }
     Box(
@@ -539,6 +566,8 @@ private fun SetPanel(
             Box(Modifier.align(Alignment.CenterHorizontally).width(40.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Edge))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Your set", color = Cream, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                PillButton("Crate", filled = false, height = 40.dp, border = Amber, color = AccentSoft, onClick = onCrate)
+                Spacer(Modifier.width(8.dp))
                 CircleButton("Close", onClose) { Text("×", color = Soft, fontSize = 18.sp) }
             }
 
@@ -609,6 +638,179 @@ private fun SetPanel(
                     enabled = state.queueSize > 0, onClick = { js("dj.newSet()"); onClose() })
             }
         }
+    }
+}
+
+// ---- Crate -------------------------------------------------------------------
+
+/**
+ * Every song in your playlists: search, set where a song starts (past any
+ * talking), preview it while the set is stopped, and block or unblock it.
+ */
+@Composable
+private fun Crate(state: DjState, crate: CrateActions, js: (String) -> Unit, onClose: () -> Unit) {
+    val all = remember { crate.songs() }
+    var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf(0) }   // 0 all, 1 with a start marker, 2 blocked
+    var open by remember { mutableStateOf<CrateSong?>(null) }
+    val shown = remember(all, query, filter, state.markers, state.blocked) {
+        val q = query.trim().lowercase()
+        all.filter { s ->
+            (q.isEmpty() || s.song.lowercase().contains(q) || s.artist.lowercase().contains(q)) &&
+                when (filter) {
+                    1 -> s.id in state.markers
+                    2 -> s.id in state.blocked
+                    else -> true
+                }
+        }
+    }
+    Column(Modifier.fillMaxSize().background(Ground).padding(horizontal = 16.dp)) {
+        val song = open
+        if (song == null) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                Text("Crate", color = Cream, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                PillButton("Done", filled = true, height = 40.dp, onClick = onClose)
+            }
+            OutlinedTextField(
+                value = query, onValueChange = { query = it },
+                label = { Text("Search songs or artists") },
+                singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 10.dp)) {
+                ChoiceChip("All", filter == 0, count = "${all.size}") { filter = 0 }
+                ChoiceChip("Start marker", filter == 1, count = "${all.count { it.id in state.markers }}") { filter = 1 }
+                ChoiceChip("Blocked", filter == 2, count = "${all.count { it.id in state.blocked }}") { filter = 2 }
+            }
+            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                items(shown, key = { it.id }) { s -> CrateRow(s, state) { open = s } }
+            }
+        } else {
+            BackHandler { crate.preview("pv.pause()"); open = null }
+            androidx.compose.runtime.key(song.id) {
+                CrateDetail(song, state, crate, js, onBack = { crate.preview("pv.pause()"); open = null })
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrateRow(s: CrateSong, state: DjState, onOpen: () -> Unit) {
+    val start = state.markers[s.id]
+    val blocked = s.id in state.blocked
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Open ${s.song}") { onOpen() }.padding(vertical = 10.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(s.song, color = if (blocked) Muted else Cream, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(listOf(s.artist, s.genre, s.bpm).filter { it.isNotEmpty() }.joinToString(" · "), color = Muted, fontSize = 12.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (start != null) Tag("Starts ${clock(start.toDouble())}", AccentDim, AccentSoft)
+        if (blocked) Tag("Blocked", Line, Warn)
+    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+}
+
+/** "0:32", "1:05" or "32" as seconds; null if it isn't a time. */
+private fun parseClock(text: String): Float? {
+    val t = text.trim()
+    val parts = t.split(":")
+    return when {
+        t.isEmpty() -> null
+        parts.size == 1 -> parts[0].toFloatOrNull()?.takeIf { it >= 0f }
+        parts.size == 2 -> {
+            val m = parts[0].toIntOrNull()
+            val sec = parts[1].toFloatOrNull()
+            if (m == null || sec == null || m < 0 || sec < 0f || sec >= 60f) null else m * 60f + sec
+        }
+        else -> null
+    }
+}
+
+@Composable
+private fun CrateDetail(s: CrateSong, state: DjState, crate: CrateActions, js: (String) -> Unit, onBack: () -> Unit) {
+    val start = state.markers[s.id]
+    val blocked = s.id in state.blocked
+    // The preview player gets the song (from its start marker) whenever the set is stopped.
+    LaunchedEffect(s.id, state.playing) {
+        if (!state.playing) crate.preview("pv.load(${JSONObject.quote(s.vid)}, ${state.markers[s.id] ?: 0f})")
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.height(56.dp)) {
+            CircleButton("Back to the crate", onBack) { Text("‹", color = Cream, fontSize = 22.sp, fontWeight = FontWeight.SemiBold) }
+            Spacer(Modifier.width(10.dp))
+            Text("Crate", color = Muted, fontSize = 15.sp)
+        }
+        Column {
+            Text(s.song, color = Cream, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            if (s.artist.isNotEmpty()) Text(s.artist, color = Muted, fontSize = 14.sp)
+            val details = listOf(s.genre, s.bpm).filter { it.isNotEmpty() }.joinToString(" · ")
+            if (details.isNotEmpty()) Text(details, color = Soft, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+        }
+
+        if (state.playing) {
+            Card {
+                Text("Preview plays while the set is stopped, so the two don't play over each other.", color = Cream, fontSize = 13.sp)
+                PillButton("Stop the set", filled = false, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), onClick = { js("dj.stop()") })
+            }
+        } else {
+            // The Crate's own YouTube player: always visible while it plays, as YouTube requires.
+            AndroidView(
+                factory = { crate.previewView().also { v -> (v.parent as? ViewGroup)?.removeView(v) } },
+                modifier = Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(14.dp)),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PillButton("−5 s", filled = false, height = 40.dp, onClick = { crate.preview("pv.seekBy(-5)") })
+                PillButton(if (state.pvPlaying) "Pause" else "Play", filled = true, height = 40.dp,
+                    onClick = { crate.preview(if (state.pvPlaying) "pv.pause()" else "pv.play()") })
+                PillButton("+5 s", filled = false, height = 40.dp, onClick = { crate.preview("pv.seekBy(5)") })
+                Spacer(Modifier.weight(1f))
+                Text("${clock(state.pvTime)} / ${clock(state.pvDur)}", color = Soft, fontSize = 13.sp)
+            }
+            PillButton("Set start here (${clock(state.pvTime)})", filled = true, modifier = Modifier.fillMaxWidth(),
+                onClick = { crate.setMarker(s.id, state.pvTime.toFloat()) })
+        }
+
+        Card {
+            Text(if (start != null) "Starts at ${clock(start.toDouble())}" else "Starts at the beginning",
+                color = Cream, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text("Mixes into this song start here, past any talking or prelude. The first song of a set starts here too.",
+                color = Muted, fontSize = 12.sp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
+                RepeatPill("− 1 s") { crate.setMarker(s.id, maxOf(0f, (state.markers[s.id] ?: 0f) - 1f)) }
+                RepeatPill("+ 1 s") { crate.setMarker(s.id, (state.markers[s.id] ?: 0f) + 1f) }
+                if (start != null) PillButton("Clear", filled = false, height = 36.dp, onClick = { crate.setMarker(s.id, null) })
+            }
+            var typed by remember { mutableStateOf("") }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                OutlinedTextField(
+                    value = typed, onValueChange = { typed = it },
+                    label = { Text("Or type a time, e.g. 0:32") },
+                    singleLine = true, modifier = Modifier.weight(1f),
+                )
+                PillButton("Set", filled = false, enabled = parseClock(typed) != null,
+                    onClick = { parseClock(typed)?.let { crate.setMarker(s.id, it) }; typed = "" })
+            }
+        }
+
+        Card {
+            Text(if (blocked) "Blocked" else "Not blocked", color = Cream, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                if (blocked) "This song never plays, from any playlist."
+                else "Block it and it never plays again, from any playlist. If it's cued right now, another song takes its place.",
+                color = Muted, fontSize = 12.sp,
+            )
+            PillButton(
+                if (blocked) "Unblock" else "Block this song", filled = false,
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                border = if (blocked) Edge else Warn, color = if (blocked) Cream else Warn,
+                onClick = { crate.setBlocked(s.id, !blocked) },
+            )
+        }
+        Spacer(Modifier.height(16.dp))
     }
 }
 
@@ -713,6 +915,10 @@ private fun Settings(
             if (state.status.isNotEmpty()) Text(state.status, color = Cream, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
             // Live progress of the background lookup.
             if (state.scan.isNotEmpty()) Text(state.scan, color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+            if (state.playlists.isNotEmpty()) {
+                PillButton("Crate: start markers and blocked songs", filled = false, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    border = Amber, color = AccentSoft, onClick = { state.showSettings = false; state.showCrate = true })
+            }
             Text("Reload checks only what changed since the last load. Tick which playlists play from the Set button.",
                 color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
         }

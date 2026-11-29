@@ -53,6 +53,8 @@ class DeckInfo {
     var durSec by mutableStateOf(0.0)
     /** Playing a better-quality upload found for this song. */
     var hd by mutableStateOf(false)
+    /** Where this video's beat falls has been saved (tapped or nudged). */
+    var beatSet by mutableStateOf(false)
 }
 
 /** A saved playlist as Settings and the picker show it. */
@@ -105,6 +107,20 @@ class DjState {
     /** Label of the mood picked, "" for any. */
     var mood by mutableStateOf("")
     val errors = mutableStateListOf<String>()
+    /** A short message that fades (not an error); count bumps to show it again. */
+    var notice by mutableStateOf("")
+    var noticeCount by mutableStateOf(0)
+    /** There's a skipped next song to go back to. */
+    var canGoBack by mutableStateOf(false)
+    /** Taps so far while tapping along; 0 when not tapping. */
+    var tapCount by mutableStateOf(0)
+    /** A tempo tapped that disagrees with the known one: (song id, BPM). */
+    var bpmSuggest by mutableStateOf<Pair<String, Int>?>(null)
+
+    fun notify(message: String) {
+        notice = message
+        noticeCount++
+    }
 
     fun deck(name: String) = if (name == "A") a else b
 
@@ -179,6 +195,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onUpdateAll = ::updateAll,
                     onRecheck = ::recheckDeezer,
+                    onTappedBpm = ::answerTappedBpm,
                     onTogglePlaylist = ::togglePlaylist,
                     onMood = ::setMood,
                     onConsent = {
@@ -296,9 +313,30 @@ class MainActivity : ComponentActivity() {
                 state.ready = true
                 js("dj.setIntroSkip(${if (state.skipIntro) INTRO_SKIP_S else 0})")
                 js("dj.setMixStart(${state.mixStart})")
+                // Beats saved by tapping along or nudging, per video.
+                val saved = JSONObject()
+                offsets.all.forEach { (vid, off) -> (off as? Float)?.let { saved.put(vid, it.toDouble()) } }
+                js("dj.setOffsets($saved)")
                 // Last session's playlist, ready without spending quota.
                 if (!queueSent && lists.isNotEmpty()) useSelection(restartScan = false)
                 refreshIfStale()
+            }
+            "skips" -> state.canGoBack = e.optInt("back") > 0
+            "tapping" -> state.tapCount = e.optInt("n")
+            "tapped" -> {
+                state.tapCount = 0
+                val id = e.optString("id")
+                offsets.edit().putFloat(e.optString("vid"), e.optDouble("off").toFloat()).apply()
+                listOf(state.a, state.b).filter { it.id == id }.forEach { it.beatSet = true }
+                state.notify("Beat saved for this song (${e.optInt("n")} taps). Mixes into and out of it will line up.")
+                val suggest = e.optInt("suggest")
+                state.bpmSuggest = if (suggest > 0) id to suggest else null
+            }
+            "offset" -> {
+                val id = e.optString("id")
+                offsets.edit().putFloat(e.optString("vid"), e.optDouble("off").toFloat()).apply()
+                listOf(state.a, state.b).filter { it.id == id }.forEach { it.beatSet = true }
+                state.notify("Beat lined up and saved for this song.")
             }
             "picked" -> {
                 state.genrePick = e.optString("genre")
@@ -320,6 +358,7 @@ class MainActivity : ComponentActivity() {
                 deck.runOf = e.optInt("of")
                 deck.durSec = e.optDouble("dur", 0.0)
                 deck.hd = e.optBoolean("hd")
+                deck.beatSet = e.optBoolean("beat")
                 // "Next up" follows whatever is cued on the idle deck, so after a
                 // mix it never names the song now playing. Other messages stay.
                 if (state.playing && e.optString("deck") != state.active && deck.title.isNotEmpty() &&
@@ -505,6 +544,8 @@ class MainActivity : ComponentActivity() {
         bpm.clear()
         genres.clear()
         hd.clear()
+        offsets.edit().clear().apply()
+        manualBpm.edit().clear().apply()
         getSharedPreferences("dj", Context.MODE_PRIVATE).edit().clear().apply()
         lists = emptyList()
         tracks = emptyList()
@@ -610,6 +651,26 @@ class MainActivity : ComponentActivity() {
         listOf(LOOKUP_RUNNING, LOOKUP_BUSY).firstOrNull { s.endsWith(it) }?.let { state.status = s.removeSuffix(it) + ending }
     }
 
+    // Beat offsets per video (seconds), and tempos set by tapping along.
+    private val offsets by lazy { getSharedPreferences("beatOffset", Context.MODE_PRIVATE) }
+    private val manualBpm by lazy { getSharedPreferences("bpmManual", Context.MODE_PRIVATE) }
+
+    /** A tapped tempo the user chose, else Deezer's measurement; 0 if neither. */
+    private fun measured(id: String): Float =
+        manualBpm.getFloat(id, 0f).takeIf { it > 0f } ?: bpm.cached(id) ?: 0f
+
+    /** The tempo suggestion from tapping along: use it, or not. */
+    private fun answerTappedBpm(use: Boolean) {
+        val (id, b) = state.bpmSuggest ?: return
+        state.bpmSuggest = null
+        if (!use) return
+        manualBpm.edit().putFloat(id, b.toFloat()).apply()
+        pushInfo(listOf(id))
+        listOf(state.a, state.b).filter { it.id == id }.forEach { it.bpm = b.toFloat(); it.est = false; it.unsure = false }
+        countGenres()
+        state.notify("Tempo set to $b BPM for this song.")
+    }
+
     private fun scanSummary(): String {
         val measured = tracks.count { (bpm.cached(it.id) ?: 0f) > 0f }
         val withTempo = tracks.count { (bpm.cached(it.id) ?: 0f) > 0f || (genres.estimate(it.id) ?: 0f) > 0f }
@@ -627,7 +688,7 @@ class MainActivity : ComponentActivity() {
             val g = genres.cached(t.id) ?: continue
             total[g] = (total[g] ?: 0) + 1
             if (lo > 0) {
-                val tempo = TempoRules.resolve(bpm.cached(t.id) ?: 0f, genres.estimate(t.id) ?: 0f, g)
+                val tempo = TempoRules.resolve(measured(t.id), genres.estimate(t.id) ?: 0f, g)
                 if (tempo != null && !tempo.unsure && tempo.bpm >= lo && tempo.bpm <= hi) fit[g] = (fit[g] ?: 0) + 1
             }
         }
@@ -650,7 +711,7 @@ class MainActivity : ComponentActivity() {
         val arr = JSONArray()
         for (id in ids) {
             val g = genres.cached(id)
-            val t = TempoRules.resolve(bpm.cached(id) ?: 0f, genres.estimate(id) ?: 0f, g)
+            val t = TempoRules.resolve(measured(id), genres.estimate(id) ?: 0f, g)
             if (t == null && g == null) continue
             arr.put(
                 JSONObject().put("id", id).put("genre", g.orEmpty())

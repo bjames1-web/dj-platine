@@ -7,6 +7,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,10 +66,13 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -75,6 +83,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 // Stacked players: the view gets 412 dp after the top gap, so each deck is
@@ -113,6 +123,7 @@ fun DjScreen(
     onRemovePlaylist: (String) -> Unit,
     onUpdateAll: () -> Unit,
     onRecheck: () -> Unit,
+    onTappedBpm: (Boolean) -> Unit,
     onTogglePlaylist: (String) -> Unit,
     onMood: (String, Int, Int) -> Unit,
     onConsent: () -> Unit,
@@ -138,6 +149,12 @@ fun DjScreen(
             snackbar.showSnackbar(latestError)
         }
     }
+    LaunchedEffect(state.noticeCount) {
+        if (state.noticeCount > 0) {
+            snackbar.currentSnackbarData?.dismiss()
+            snackbar.showSnackbar(state.notice)
+        }
+    }
 
     // The players need about 420 dp stacked: two of them, each over YouTube's
     // 200x200 minimum and always visible. Unfolded or wide, they sit side by
@@ -161,9 +178,9 @@ fun DjScreen(
                     EmptyState(openSettings)
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
-                        NowPlaying(state, auto, big = true, modifier = Modifier.weight(1.3f))
+                        NowPlaying(state, auto, big = true, js = js, onTappedBpm = onTappedBpm, modifier = Modifier.weight(1.3f))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            NextUp(state, big = true, modifier = Modifier.fillMaxWidth())
+                            NextUp(state, big = true, js = js, modifier = Modifier.fillMaxWidth())
                             Transport(state, auto, onAuto, js, Modifier.fillMaxWidth().padding(top = 4.dp))
                         }
                     }
@@ -181,8 +198,8 @@ fun DjScreen(
                     if (state.playlists.isEmpty()) {
                         EmptyState(openSettings)
                     } else {
-                        NowPlaying(state, auto, big = false, modifier = Modifier.fillMaxWidth())
-                        NextUp(state, big = false, modifier = Modifier.fillMaxWidth())
+                        NowPlaying(state, auto, big = false, js = js, onTappedBpm = onTappedBpm, modifier = Modifier.fillMaxWidth())
+                        NextUp(state, big = false, js = js, modifier = Modifier.fillMaxWidth())
                         Transport(state, auto, onAuto, js, Modifier.fillMaxWidth())
                     }
                 }
@@ -282,7 +299,9 @@ private fun bpmText(d: DeckInfo): String =
 private fun songOf(d: DeckInfo): String = d.song.ifEmpty { d.title }
 
 @Composable
-private fun NowPlaying(state: DjState, auto: Boolean, big: Boolean, modifier: Modifier) {
+private fun NowPlaying(
+    state: DjState, auto: Boolean, big: Boolean, js: (String) -> Unit, onTappedBpm: (Boolean) -> Unit, modifier: Modifier,
+) {
     val name = state.active.ifEmpty { "A" }
     val d = state.deck(name)
     val on = state.playing
@@ -352,17 +371,60 @@ private fun NowPlaying(state: DjState, auto: Boolean, big: Boolean, modifier: Mo
                 }
             }
         }
+        // Beat alignment: tap along while a song plays; nudge during a mix.
+        if (on && state.mixing) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Beats off? Nudge the new song", color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                RepeatPill("◀ Earlier") { js("dj.nudge(-1)") }
+                RepeatPill("Later ▶") { js("dj.nudge(1)") }
+            }
+        } else if (on) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (d.beatSet) "Beat saved: mixes line up" else "Tap along on the beat to line up mixes",
+                    color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f),
+                )
+                PillButton(
+                    if (state.tapCount > 0) "Tap ${state.tapCount}/8" else "Tap beat", filled = state.tapCount > 0, height = 36.dp,
+                    onClick = { js("dj.tap()") },
+                )
+            }
+        }
+        state.bpmSuggest?.takeIf { it.first == d.id }?.let { (_, b) ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("You tapped about $b BPM. Use it for this song?", color = Cream, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                PillButton("Use", filled = true, height = 36.dp, onClick = { onTappedBpm(true) })
+                PillButton("No", filled = false, height = 36.dp, onClick = { onTappedBpm(false) })
+            }
+        }
     }
 }
 
 @Composable
-private fun NextUp(state: DjState, big: Boolean, modifier: Modifier) {
+private fun NextUp(state: DjState, big: Boolean, js: (String) -> Unit, modifier: Modifier) {
     val name = if (state.active == "B") "A" else "B"
     val d = state.deck(name)
+    // Choosing the next song: while playing and not mid-mix.
+    val canChoose = state.playing && !state.mixing && d.title.isNotEmpty()
+    val canBack = canChoose && state.canGoBack
+    val swipeAt = with(LocalDensity.current) { 56.dp.toPx() }
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = modifier.border(1.dp, Line, RoundedCornerShape(16.dp)).padding(horizontal = 14.dp, vertical = if (big) 14.dp else 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .border(1.dp, Line, RoundedCornerShape(16.dp))
+            // Swipe left for a different song, right to go back.
+            .pointerInput(canChoose, canBack) {
+                var dx = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { dx = 0f },
+                    onDragEnd = {
+                        if (dx < -swipeAt && canChoose) js("dj.skip()")
+                        else if (dx > swipeAt && canBack) js("dj.back()")
+                    },
+                ) { _, amount -> dx += amount }
+            }
+            .padding(start = 14.dp, end = 8.dp, top = if (big) 12.dp else 8.dp, bottom = if (big) 12.dp else 8.dp),
     ) {
         Column(Modifier.weight(1f)) {
             Label("NEXT · DECK $name")
@@ -375,9 +437,27 @@ private fun NextUp(state: DjState, big: Boolean, modifier: Modifier) {
                 color = Cream, fontSize = if (big) 16.sp else 14.sp, fontWeight = FontWeight.Medium,
                 maxLines = if (big) 2 else 1, overflow = TextOverflow.Ellipsis,
             )
+            val details = listOf(d.genre, bpmText(d)).filter { it.isNotEmpty() }.joinToString(" · ")
+            if (details.isNotEmpty()) Text(details, color = Soft, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (d.bpm > 0f) Text(bpmText(d), color = Soft, fontSize = 12.sp)
+        StepButton("Back to the song before", "‹", canBack) { js("dj.back()") }
+        StepButton("A different next song", "›", canChoose) { js("dj.skip()") }
     }
+}
+
+@Composable
+private fun StepButton(label: String, glyph: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(44.dp)
+            .alpha(if (enabled) 1f else 0.3f)
+            .clip(CircleShape)
+            .background(Panel)
+            .border(1.dp, Edge, CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = label) { onClick() }
+            .semantics { contentDescription = label },
+    ) { Text(glyph, color = Cream, fontSize = 22.sp, fontWeight = FontWeight.SemiBold) }
 }
 
 /** Auto · Play/Stop · Mix now. */
@@ -824,6 +904,37 @@ private fun PillButton(
             .padding(horizontal = 16.dp),
     ) {
         Text(text, color = if (filled) Ground else color, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+/** A small pill that repeats while held: one step on press, then every 120 ms after a pause. */
+@Composable
+private fun RepeatPill(text: String, onStep: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val shape = RoundedCornerShape(18.dp)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .height(36.dp)
+            .clip(shape)
+            .background(Panel)
+            .border(1.dp, Amber, shape)
+            .semantics { contentDescription = text; role = Role.Button }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown()
+                    onStep()
+                    val repeat = scope.launch {
+                        delay(400)
+                        while (true) { onStep(); delay(120) }
+                    }
+                    waitForUpOrCancellation()
+                    repeat.cancel()
+                }
+            }
+            .padding(horizontal = 12.dp),
+    ) {
+        Text(text, color = AccentSoft, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 

@@ -52,6 +52,12 @@ free and open source so anyone can check every line.
   quick changes (cut, brake, drop-in, teaser, radio fade), chosen to suit each tempo change.
 - **Auto-mix** 2:15 into each song (adjustable), on a musical phrase; or press *Mix now*.
   *Start new set* starts over with a new genre and mood.
+- **Line up the beats.** A tempo gives the spacing of beats but not where they fall, and the app
+  can't hear the audio. Tap along with a song (*Tap beat*) to save where its beat falls, or
+  nudge the incoming song *Earlier* / *Later* during a mix. When both songs have a saved beat,
+  blends start on the beat.
+- **Pick the next song.** The Next card shows the cued song's genre and tempo; swipe it left
+  (or tap ›) for a different one, right (or ‹) to go back.
 - **Any number of playlists.** Tick which ones make up the set; *Update all* picks up changes.
 - **Tempos and genres** from Deezer, no key needed. An optional Gemini key adds finer genres
   and tempo estimates where Deezer has none; Deezer's measured tempo always wins.
@@ -83,7 +89,8 @@ free and open source so anyone can check every line.
 ## Good to know
 
 - Tempo matching is approximate: YouTube's player can't change a song's speed in fine steps,
-  and beats are lined up from the tempo alone (the app can't hear the audio).
+  so two songs at slightly different tempos drift apart during a blend. Until you tap along or
+  nudge, a song's beat is assumed to start at 0:00, so most blends start off the beat.
 - Deezer doesn't have a measured tempo for every song; others use an estimate or none.
 - Loading a playlist uses your YouTube daily quota (10,000 units by default); a first load of
   a large playlist uses the most. Reloads only fetch changes.

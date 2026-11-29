@@ -50,7 +50,8 @@ fun HelpScreen(onClose: () -> Unit) {
             Item(record(live = true), "Now playing", "The song on the live deck, its tempo, and a bar that fills as it plays. " +
                 "The white mark on the bar is where the next blend starts; under it, time played, the countdown to the blend, and time left.")
             Item(label("118"), "Tempo", "BPM. “~118” is an estimate; “118?” means the sources disagree.")
-            Item(record(live = false), "Next", "The song cued on the other deck for the next mix.")
+            Item(record(live = false), "Next", "The song cued on the other deck for the next mix, with its genre and tempo. " +
+                "Don't fancy it? Swipe it left (or tap ›) for a different one under the same rules; swipe right (or tap ‹) to go back.")
             Item(label("▶"), "Play / Stop · Mix now", "The big button starts or stops the set. Mix now blends into the next song straight away.")
             Item(label("A"), "Auto", "On: mixes happen by themselves. Off: only when you press Mix now.")
             Item(label("▾"), "Set", "The button at the top: playlists, mood, genre and New set (below). The dots on the Now playing card show your place in a genre run.")
@@ -103,8 +104,14 @@ fun HelpScreen(onClose: () -> Unit) {
             Para("Songs that blend in start 5 seconds in, past most silent or spoken intros, so the blend is all music; " +
                 "the first song of a set plays from the beginning. " +
                 "Turn that off in Settings › Mixing if a song you love starts right away.")
-            Para("Beats are lined up from the tempo alone: the app can't hear the audio, so it assumes each song's beat starts at 0:00. " +
-                "Songs with a spoken or silent intro will be off the beat.")
+            Para("Lining up beats: a tempo gives the spacing of the beats but not where the first one falls, and the app can't " +
+                "hear the audio. So until you show it, it assumes each song's beat starts at 0:00, and most blends start off the beat.")
+            Para("Tap beat (on the Now playing card): tap along 4–8 times on the beat. The app saves where that song's beat falls, " +
+                "and checks its tempo; if your taps disagree, it offers to use your tempo instead.")
+            Para("Earlier / Later (during a mix): nudge the new song 1/16 of a beat at a time until the beats line up; hold to keep going. " +
+                "The result is saved for that song.")
+            Para("When both songs have a saved beat and close tempos, the new song is lined up before it becomes audible. " +
+                "Tempos can still drift apart a little during a blend, since YouTube's player can't change a song's speed in fine steps.")
         }
 
         Section("Where tempos and genres come from") {

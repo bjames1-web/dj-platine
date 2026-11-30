@@ -10,8 +10,8 @@ into the next.
 [Privacy policy](https://bjames1-web.github.io/dj-platine/privacy.html) ·
 [Terms of use](https://bjames1-web.github.io/dj-platine/terms.html)
 
-v1.0.0 scanned clean on VirusTotal:
-[0 of 58 security vendors flagged it](https://www.virustotal.com/gui/file/a92ff0040bea3a704b8560d5306497bf1b8ffb7ef6a1a8c99e1a2b9ef759e603).
+Virus scan of the latest release (v1.2.0):
+[VirusTotal results](https://www.virustotal.com/gui/file/dff3d872f4f0da384f64b94ce6e1509ccf79700c668c3107f683bfca5cf5e18e).
 
 <p>
   <img src="docs/images/1-hero.png" width="32%" alt="Now playing: song, tempo, progress and the next mix style">

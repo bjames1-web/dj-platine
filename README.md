@@ -11,7 +11,7 @@ into the next.
 [Terms of use](https://bjames1-web.github.io/dj-platine/terms.html)
 
 Virus scan of the latest release (v1.2.0):
-[VirusTotal results](https://www.virustotal.com/gui/file/dff3d872f4f0da384f64b94ce6e1509ccf79700c668c3107f683bfca5cf5e18e).
+[0 of 66 security vendors flagged it](https://www.virustotal.com/gui/file/dff3d872f4f0da384f64b94ce6e1509ccf79700c668c3107f683bfca5cf5e18e).
 
 <p>
   <img src="docs/images/1-hero.png" width="32%" alt="Now playing: song, tempo, progress and the next mix style">

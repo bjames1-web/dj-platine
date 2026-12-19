@@ -145,6 +145,7 @@ fun DjScreen(
     onAutoRefresh: (Boolean) -> Unit,
     onDeleteAll: () -> Unit,
     onMixStart: (Int) -> Unit,
+    onFade: (Int) -> Unit,
     onHdCap: (Int) -> Unit,
     onSkipIntro: (Boolean) -> Unit,
     js: (String) -> Unit,
@@ -240,7 +241,7 @@ fun DjScreen(
             androidx.compose.runtime.key(state.resetCount) {
                 Settings(
                     state, initialKey(), initialGeminiKey(), onSaveKeys, onAddPlaylist, onReloadPlaylist,
-                    onRemovePlaylist, onUpdateAll, onRecheck, onSkipIntro, onAutoRefresh, onDeleteAll, onMixStart, onHdCap,
+                    onRemovePlaylist, onUpdateAll, onRecheck, onSkipIntro, onAutoRefresh, onDeleteAll, onMixStart, onFade, onHdCap,
                 )
             }
         }
@@ -831,6 +832,7 @@ private fun Settings(
     onAutoRefresh: (Boolean) -> Unit,
     onDeleteAll: () -> Unit,
     onMixStart: (Int) -> Unit,
+    onFade: (Int) -> Unit,
     onHdCap: (Int) -> Unit,
 ) {
     val links = LocalUriHandler.current
@@ -934,8 +936,18 @@ private fun Settings(
                 onValueChange = { onMixStart((Math.round(it / 15f) * 15).coerceIn(60, 240)) },
                 valueRange = 60f..240f, steps = 11, colors = sliderColors,
             )
-            Text("At the first musical phrase from this point (up to 8 s later). The mix style varies; see ? for the list. Shorter songs mix just before they end.",
+            Text("At the first musical phrase from this point (up to 8 s later). Shorter songs mix just before they end.",
                 color = Muted, fontSize = 12.sp)
+            Box(Modifier.fillMaxWidth().padding(vertical = 10.dp).height(1.dp).background(Line))
+            Row {
+                Text("Crossfade length", color = Cream, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Text("${state.fadeSec} s", color = AccentSoft, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Slider(
+                value = state.fadeSec.toFloat(),
+                onValueChange = { onFade(Math.round(it).coerceIn(2, 20)) },
+                valueRange = 2f..20f, steps = 17, colors = sliderColors,
+            )
             Box(Modifier.fillMaxWidth().padding(vertical = 10.dp).height(1.dp).background(Line))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

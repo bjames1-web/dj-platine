@@ -88,6 +88,7 @@ class DjState {
     var skipIntro by mutableStateOf(true)
     /** Seconds into a song where auto-mix starts (at the next phrase). */
     var mixStart by mutableStateOf(135)
+    var fadeSec by mutableStateOf(8)
     /** HD searches allowed per day, and used today. */
     var hdCap by mutableStateOf(HdUpgrade.DEFAULT_CAP)
     var hdUsed by mutableStateOf(0)
@@ -172,6 +173,7 @@ class MainActivity : ComponentActivity() {
         vault = KeyVault(this)
         hd = HdUpgrade(this)
         state.mixStart = prefs.getInt("mixStart", 135)
+        state.fadeSec = prefs.getInt("fadeSec", 8)
         state.hdCap = hd.cap
         state.hdUsed = hd.usedToday()
         lists = store.loadAll()
@@ -229,6 +231,11 @@ class MainActivity : ComponentActivity() {
                         prefs.edit().putInt("mixStart", sec).apply()
                         state.mixStart = sec
                         js("dj.setMixStart($sec)")
+                    },
+                    onFade = { sec ->
+                        prefs.edit().putInt("fadeSec", sec).apply()
+                        state.fadeSec = sec
+                        js("dj.setFade($sec)")
                     },
                     onHdCap = { n -> hd.cap = n; state.hdCap = n },
                     onSkipIntro = { on ->
@@ -431,6 +438,7 @@ class MainActivity : ComponentActivity() {
                 state.ready = true
                 js("dj.setIntroSkip(${if (state.skipIntro) INTRO_SKIP_S else 0})")
                 js("dj.setMixStart(${state.mixStart})")
+                js("dj.setFade(${state.fadeSec})")
                 // Beats saved by tapping along or nudging, per video.
                 val saved = JSONObject()
                 offsets.all.forEach { (vid, off) -> (off as? Float)?.let { saved.put(vid, it.toDouble()) } }

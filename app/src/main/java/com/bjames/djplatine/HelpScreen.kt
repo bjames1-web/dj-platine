@@ -80,27 +80,7 @@ fun HelpScreen(onClose: () -> Unit) {
         Section("When and how it mixes") {
             Para("Auto-mix starts 2:15 into a song (change it in Settings), on the first musical phrase from there, " +
                 "at most 8 seconds later, when the tempo is known. Shorter songs mix just before they end.")
-            Para("The app picks a mix style each time, never the same twice in a row. The overlaps keep both songs together " +
-                "for about 8 seconds, starting on a beat:")
-            Item(blend(false), "Classic blend", "An even crossfade.")
-            Item(blend(false), "Swap", "The new song rises while the old one holds, then the old one drops out.")
-            Item(blend(false), "Slam in", "The new song lands at full on the beat; the old one fades out underneath.")
-            Item(blend(false), "V-dip", "Both dip together mid-blend, then the new song rises alone.")
-            Item(blend(false), "Peek-a-boo", "Two short glimpses of the new song, then a blend.")
-            Item(blend(false), "Call and response", "The songs trade short phrases, then the new one stays.")
-            Item(blend(false), "Loop roll", "The old song repeats its last bar, then halves and quarters of it, building up into the new song. Experimental.")
-            Item(blend(false), "Echo out", "The old song's last beat repeats, quieter each time, as the new one rises. Experimental.")
-            Item(blend(false), "Tape stop", "The old song slows down and fades while the new one comes in.")
-            Item(blend(false), "Gate", "The new song pulses with the beat, longer each time, until it takes over.")
-            Item(blend(false), "Speed-up riser", "Into a faster song: the old one speeds up for its last bars.")
-            Para("And short changes, 1–3 seconds:")
-            Item(blend(true), "Cut", "An instant switch, on the beat.")
-            Item(blend(true), "Brake", "The old song stops like a tape and the new one slams in.")
-            Item(blend(true), "Drop-in", "The old song dips hard and the new one lands at full.")
-            Item(blend(true), "Teaser", "Two bursts of the new song, then a cut.")
-            Item(blend(true), "Radio fade", "A 2-second fade-out, then a clean start.")
-            Para("Close tempos get the smooth overlaps; bigger tempo changes, or uncertain tempos, the bold ones or a short change. " +
-                "The style coming up shows on the Now playing card with its countdown. Mix now and New set choose the same way.")
+            Item(blend(false), "Crossfade", "Every change is an even crossfade: the old song fades down as the new one fades up, over 8 seconds. Change the length in Settings › Mixing (2–20 s).")
             Para("Songs that blend in start 5 seconds in, past most silent or spoken intros, so the blend is all music; " +
                 "the first song of a set plays from the beginning. " +
                 "Turn that off in Settings › Mixing if a song you love starts right away.")
@@ -114,8 +94,8 @@ fun HelpScreen(onClose: () -> Unit) {
             Para("Blocking: in the Crate, block a song and it never plays again, from any playlist; unblock it there too.")
             Para("Earlier / Later (during a mix): nudge the new song 1/16 of a beat at a time until the beats line up; hold to keep going. " +
                 "The result is saved for that song.")
-            Para("When both songs have a saved beat and close tempos, the new song is lined up before it becomes audible. " +
-                "Tempos can still drift apart a little during a blend, since YouTube's player can't change a song's speed in fine steps.")
+            Para("The crossfade doesn't line up beats by itself. Tempos can also drift apart a little during a fade, " +
+                "since YouTube's player can't change a song's speed in fine steps.")
         }
 
         Section("Where tempos and genres come from") {

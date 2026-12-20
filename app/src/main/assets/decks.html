@@ -287,6 +287,9 @@ function newSet() {
   if (readyCount < 2) { post('fatal', { message: 'Players are still loading. Try again in a moment.' }); return; }
   if (mix) { post('fatal', { message: 'Wait for the current mix to finish, then start a new set.' }); return; }
   played.clear();
+  recent.length = 0;
+  decks[other(active || 'A')].track = null;
+  if (!playing) decks[active || 'A'].track = null;
   const pick = firstOfSet();
   if (!pick) { post('fatal', { message: 'No songs fit this genre and mood yet.' }); return; }
   clearTimeout(pendingMix);
@@ -298,11 +301,13 @@ function newSet() {
     setTrack(active, pick, true);
     prepare(other(active));
     post('playing', { playing: true, active: active });
+    post('newset', { title: pick.title });
     return;
   }
   const idle = other(active);
   players[idle].setVolume(0);
-  setTrack(idle, pick, false);
+  setTrack(idle, pick, true, true);
+  post('newset', { title: pick.title });
   startMix();
 }
 

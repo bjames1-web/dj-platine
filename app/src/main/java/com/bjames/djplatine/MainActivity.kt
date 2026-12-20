@@ -448,6 +448,7 @@ class MainActivity : ComponentActivity() {
                 refreshIfStale()
             }
             "skips" -> state.canGoBack = e.optInt("back") > 0
+            "newset" -> state.notify("New set: starting with ${e.optString("title")}")
             "tapping" -> state.tapCount = e.optInt("n")
             "tapped" -> {
                 state.tapCount = 0
